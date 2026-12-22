@@ -1,0 +1,117 @@
+# This fork's build: Arke's newest stable release with this branch (Hebrew, right to left) merged
+# in, published as a release of the fork. Once a day it looks for a new stable release upstream.
+#
+# Nothing is pushed back to the branch: the merge is made anew for each build. When it conflicts
+# the run fails and names the files; merge the tag into the branch by hand, then run it again.
+# New texts without a Hebrew translation show in English until they are translated.
+name: hebrew
+
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Build again even if this version was published
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hebrew
+
+env:
+  UPSTREAM: https://github.com/Koimsurai/Arke
+
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.newest.outputs.tag }}
+      build: ${{ steps.newest.outputs.build }}
+    steps:
+      - id: newest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REBUILD: ${{ inputs.rebuild }}
+        run: |
+          tag=$(git ls-remote --tags --refs "$UPSTREAM" 'v*' | sed 's|.*refs/tags/||' |
+            grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          test -n "$tag"
+          build=true
+          if [ "$REBUILD" != true ] &&
+            gh release view "hebrew-$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            build=false
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: look
+    if: needs.look.outputs.build == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 150
+    env:
+      TAG: ${{ needs.look.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: merge the newest release
+        shell: bash
+        run: |
+          git config user.name hebrew-build
+          git config user.email hebrew-build@users.noreply.github.com
+          git fetch --no-tags "$UPSTREAM" "refs/tags/$TAG:refs/tags/$TAG"
+          tools/merge-upstream.sh "$TAG"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: hebrew
+          workspaces: ". -> target/dist"
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: cargo-about
+      - name: install Inno Setup
+        uses: ./.github/actions/install-inno-setup
+      - name: build
+        shell: bash
+        env:
+          ARKE_REQUIRE_SETUP: "1"
+        run: |
+          cargo xtask build stable --arch x64
+          ls -l dist
+      - name: texts without a translation
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: cargo xtask i18n report | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arke-hebrew
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: [look, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: arke-hebrew
+          path: dist
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.look.outputs.tag }}
+        run: |
+          name="hebrew-$TAG"
+          gh release view "$name" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 ||
+            gh release create "$name" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "Arke $TAG בעברית" --notes "Arke $TAG in Hebrew, right to left. Unofficial build."
+          gh release upload "$name" --repo "$GITHUB_REPOSITORY" --clobber dist/*.exe dist/*.sha256

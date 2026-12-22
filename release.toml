@@ -1,3 +1,5 @@
 # Release settings read by `cargo xtask`.
 # repo: GitHub repo (owner/name) that hosts releases; builds check it for updates.
-repo = "Koimsurai/Arke"
+# Empty in this fork: an update from upstream's releases would replace the Hebrew build. New
+# versions are built by .github/workflows/hebrew.yml.
+repo = ""
