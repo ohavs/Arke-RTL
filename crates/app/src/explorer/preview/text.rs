@@ -1074,7 +1074,7 @@ fn long_line(
         let side = text.clone();
         let probe = select.probe_row(ix, line.clone(), range.start, text, styled.layout().clone());
         own_side(div().relative().h(line_h).whitespace_nowrap(), &side)
-            .when(gpui::right_to_left(), |d| d.w_full())
+            .when(gpui::right_to_left(), gpui::Styled::w_full)
             .child(styled)
             .child(probe)
     });
@@ -1082,7 +1082,7 @@ fn long_line(
         div()
             .absolute()
             .top(top)
-            .when(gpui::right_to_left(), |d| d.w_full())
+            .when(gpui::right_to_left(), gpui::Styled::w_full)
             .flex()
             .flex_col()
             .items_start()
@@ -1113,7 +1113,7 @@ fn line_row(
         .child((ix + 1).to_string());
     // In a right-to-left window the numbers stay on the left, where code has them.
     let turned = look.wrap && gpui::right_to_left();
-    let number = number.when(turned, |d| d.justify_start());
+    let number = number.when(turned, gpui::Styled::justify_start);
     let mut text = div()
         .relative()
         .when(look.wrap, |d| d.flex_1().min_w_0())
@@ -1171,13 +1171,13 @@ fn line_row(
         };
         div()
             .flex()
-            .when(turned, |d| d.flex_row_reverse())
+            .when(turned, gpui::Styled::flex_row_reverse)
             .child(number)
             .child(text.text_color(theme::text()))
     } else {
         div()
             .flex()
-            .when(turned, |d| d.flex_row_reverse())
+            .when(turned, gpui::Styled::flex_row_reverse)
             .gap(theme::s_8())
             .child(number.w(look.numbers))
             .child(text.text_color(theme::text_muted()))
