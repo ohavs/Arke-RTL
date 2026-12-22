@@ -1,7 +1,11 @@
 """Git merge driver for the locale files: upstream's file with this fork's Hebrew lines put in.
 
 Upstream edits the lines next to the Hebrew ones in every release, which an ordinary merge takes
-for a conflict. Used by merge-upstream.sh: merge-locale.py <base> <ours> <theirs>, result in <ours>.
+for a conflict. A text whose English changed loses its Hebrew, which may now say the opposite, and
+shows in English until it is translated again. New translations go in the last argument's file, a
+line each: key, English and Hebrew, both as in the locale file, with tabs between.
+
+Used by merge-upstream.sh: merge-locale.py <base> <ours> <theirs> <translations>, result in <ours>.
 """
 
 import re
@@ -33,23 +37,24 @@ def text(lines, lang):
     return found
 
 
-def names(lines):
-    return sorted(re.findall(r"%\{\w+\}", "\n".join(lines)))
-
-
-def main(ours_path, theirs_path):
+def main(ours_path, theirs_path, new_path):
     ours, theirs = read(ours_path), read(theirs_path)
+    rows = (line.split("\t") for line in read(new_path) if line)
+    new = {(key, f"  en: {english}"): f"  he: {hebrew}" for key, english, hebrew in rows}
     mine = {key: ours[start:end] for key, start, end in blocks(ours)}
     out, last = [], 0
     for key, start, end in blocks(theirs):
         block = theirs[start:end]
         old = mine.get(key, [])
-        hebrew = text(old, "he")
-        # A text that now fills in other values would show the wrong ones: English until it is
-        # translated again.
-        if hebrew and not text(block, "he") and names(text(old, "en")) == names(text(block, "en")):
-            if text(old, "en") != text(block, "en"):
-                print(f"English changed, check the Hebrew: {key}", file=sys.stderr)
+        english = text(block, "en")
+        written = new.get((key, "\n".join(english)))
+        if written:
+            hebrew = [written]
+        elif text(old, "en") == english:
+            hebrew = text(old, "he")
+        else:
+            hebrew = []
+        if hebrew and not text(block, "he"):
             at = max(i for i, line in enumerate(block) if line.startswith("  ")) + 1
             block[at:at] = hebrew
         out += theirs[last:start] + block
@@ -59,4 +64,4 @@ def main(ours_path, theirs_path):
         file.write("\n".join(out))
 
 
-main(sys.argv[2], sys.argv[3])
+main(*sys.argv[2:5])

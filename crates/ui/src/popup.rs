@@ -724,7 +724,13 @@ fn monitor_for(
                 align_right,
             },
         ) => {
-            let x = if *align_right != gpui::right_to_left() {
+            // The other edge in a right-to-left window.
+            let by_right = if gpui::right_to_left() {
+                !align_right
+            } else {
+                *align_right
+            };
+            let x = if by_right {
                 control.right - 1
             } else {
                 control.left
