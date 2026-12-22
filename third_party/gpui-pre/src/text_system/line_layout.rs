@@ -570,6 +570,21 @@ impl WrappedLineLayout {
         self._index_for_position(position, line_height, true)
     }
 
+    /// Arke: how wide the text is on the row at height `y`. A right-to-left window moves a row
+    /// as one box, so a place on it counts from the box's other edge.
+    pub fn row_width(&self, y: Pixels, line_height: Pixels) -> Pixels {
+        let row = (y / line_height) as usize;
+        let start_of = |row: usize| {
+            self.wrap_boundaries.get(row).map(|boundary| {
+                self.unwrapped_layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix]
+                    .position
+                    .x
+            })
+        };
+        let start = row.checked_sub(1).and_then(start_of).unwrap_or_default();
+        start_of(row).unwrap_or(self.unwrapped_layout.width) - start
+    }
+
     fn _index_for_position(
         &self,
         position: Point<Pixels>,

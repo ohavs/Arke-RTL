@@ -277,6 +277,11 @@ pub fn from_setting(setting: &str) -> Option<&'static Lang> {
     LANGS.iter().find(|lang| lang.setting() == setting)
 }
 
+/// Whether the language of `locale` is written from right to left, and the windows with it.
+pub fn is_right_to_left(locale: &str) -> bool {
+    for_locale(locale).is_some_and(|lang| lang.code == "he")
+}
+
 /// Every locale code, in the order of [`LANGS`].
 pub fn codes() -> impl Iterator<Item = &'static str> {
     LANGS.iter().map(|lang| lang.code)

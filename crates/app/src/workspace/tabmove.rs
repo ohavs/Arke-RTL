@@ -210,7 +210,7 @@ impl Workspace {
                         if !outside && !shell.covered_at_cursor(Explorer::owner_from(window)) {
                             return;
                         }
-                        let screen = window.bounds().origin + e.position;
+                        let screen = window.bounds().origin + window.mirrored_point(e.position);
                         let _ =
                             workspace.update(cx, |ws, cx| ws.drop_tab_outside(screen, window, cx));
                     });
@@ -295,7 +295,7 @@ impl Workspace {
                     .update(cx, |_, window, _| {
                         (Explorer::owner_from(window) == Some(hwnd)).then(|| {
                             let scale = window.scale_factor();
-                            point(px(x as f32 / scale), px(y as f32 / scale))
+                            window.mirrored_point(point(px(x as f32 / scale), px(y as f32 / scale)))
                         })
                     })
                     .ok()
@@ -307,7 +307,9 @@ impl Workspace {
             let local = w
                 .update(cx, |_, window, _| {
                     let bounds = window.bounds();
-                    bounds.contains(&screen).then(|| screen - bounds.origin)
+                    bounds
+                        .contains(&screen)
+                        .then(|| window.mirrored_point(screen - bounds.origin))
                 })
                 .ok()
                 .flatten()?;

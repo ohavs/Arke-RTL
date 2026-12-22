@@ -1,0 +1,1182 @@
+Arke: a right-to-left window. Views keep laying out from the left; what is painted, where the mouse is and what the platform is told are mirrored at the edge of the window (src/rtl.rs).
+
+diff --git a/src/color.rs b/src/color.rs
+index 3bd893f99357051e1936f52e22c4c40d6dd24887..2c159d6d24a183e9992b19ed1d8eb0391e8ebdc7 100644
+--- a/src/color.rs
++++ b/src/color.rs
+@@ -786,6 +786,16 @@ pub struct Background {
+     pad: u32,
+ }
+ 
++impl Background {
++    /// Arke: the same background seen in a mirror, as a right-to-left window draws it.
++    pub(crate) fn mirrored(mut self) -> Self {
++        if self.tag == BackgroundTag::LinearGradient {
++            self.gradient_angle_or_pattern_height = -self.gradient_angle_or_pattern_height;
++        }
++        self
++    }
++}
++
+ impl std::fmt::Debug for Background {
+     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+         match self.tag {
+diff --git a/src/element.rs b/src/element.rs
+index c9ec80acfa97f33def66f5361b22015871960aa3..4f801b8cf421809dd1aed84b44a0505196399935 100644
+--- a/src/element.rs
++++ b/src/element.rs
+@@ -439,6 +439,9 @@ impl<E: Element> Drawable<E> {
+                             let node_id = global_id.accesskit_node_id();
+                             let mut node = accesskit::Node::new(role);
+                             let scale = window.scale_factor();
++                            // Arke: where it is on screen.
++                            let views_bounds = bounds;
++                            let bounds = window.mirrored_bounds(bounds);
+                             node.set_bounds(accesskit::Rect {
+                                 x0: (bounds.origin.x.0 * scale) as f64,
+                                 y0: (bounds.origin.y.0 * scale) as f64,
+@@ -446,7 +449,7 @@ impl<E: Element> Drawable<E> {
+                                 y1: ((bounds.origin.y.0 + bounds.size.height.0) * scale) as f64,
+                             });
+                             self.element.write_a11y_info(&mut node);
+-                            window.a11y.node_bounds.insert(node_id, bounds);
++                            window.a11y.node_bounds.insert(node_id, views_bounds);
+                             pushed_a11y_node = window.a11y.nodes.push(node_id, node);
+                             #[cfg(debug_assertions)]
+                             if pushed_a11y_node {
+diff --git a/src/elements/text.rs b/src/elements/text.rs
+index 1c9f660dcebec1cb19b1353dd703e25e7d8d86ae..8065250cc92bf51af286805463026c446e6a9c17 100644
+--- a/src/elements/text.rs
++++ b/src/elements/text.rs
+@@ -853,7 +853,12 @@ impl TextLayout {
+                 line_origin.y = line_bottom;
+                 line_start_ix += line.len() + 1;
+             } else {
+-                let position_within_line = position - line_origin;
++                let mut position_within_line = position - line_origin;
++                // Arke: a right-to-left window doesn't turn a row of text around inside.
++                if crate::right_to_left() {
++                    position_within_line.x = line.row_width(position_within_line.y, line_height)
++                        - position_within_line.x;
++                }
+                 match line.index_for_position(position_within_line, line_height) {
+                     Ok(index_within_line) => return Ok(line_start_ix + index_within_line),
+                     Err(index_within_line) => return Err(line_start_ix + index_within_line),
+@@ -888,7 +893,13 @@ impl TextLayout {
+                 continue;
+             } else {
+                 let ix_within_line = index - line_start_ix;
+-                return Some(line_origin + line.position_for_index(ix_within_line, line_height)?);
++                let mut position = line.position_for_index(ix_within_line, line_height)?;
++                // Arke: as in `index_for_position`.
++                if crate::right_to_left() {
++                    let middle_of_row = position.y + line_height / 2.;
++                    position.x = line.row_width(middle_of_row, line_height) - position.x;
++                }
++                return Some(line_origin + position);
+             }
+         }
+ 
+diff --git a/src/gpui.rs b/src/gpui.rs
+index abd966d750a38c1c7a2bd2fde9cb2267640eafe2..077699930bc0218fc29a46e73e1383b995b23fde 100644
+--- a/src/gpui.rs
++++ b/src/gpui.rs
+@@ -47,6 +47,7 @@ mod path_builder;
+ mod path_winding;
+ mod platform;
+ mod platform_scheduler;
++mod rtl;
+ mod scene;
+ mod shared_uri;
+ mod spring;
+@@ -139,6 +140,9 @@ pub(crate) use path_winding::*;
+ pub use platform::*;
+ pub use profiler::*;
+ pub use refineable::*;
++pub use rtl::{
++    is_right_to_left_paragraph, right_to_left, set_directional_icons, set_right_to_left,
++};
+ pub use scene::*;
+ pub use shared_uri::*;
+ pub use spring::*;
+diff --git a/src/path_builder.rs b/src/path_builder.rs
+index 0e54d0bfd3d3afa9de69891eb55e3b118c4d67e0..967dd076bb1098e806ae3ef7306ae56135ff775c 100644
+--- a/src/path_builder.rs
++++ b/src/path_builder.rs
+@@ -398,6 +398,27 @@ impl Path {
+         }
+     }
+ 
++    /// Arke: this path where `mirror` paints it, `scale` device pixels to a logical one.
++    pub(crate) fn mirrored(&self, mirror: &crate::rtl::Mirror, scale: f32) -> Self {
++        let curves = self.curves.iter().map(|curve| {
++            let mut curve = *curve;
++            if let Some(shift) = mirror.shift() {
++                curve.p0.x += shift / scale;
++                curve.p1.x += shift / scale;
++            } else {
++                curve.p0.x = mirror.width / scale - curve.p0.x;
++                curve.p1.x = mirror.width / scale - curve.p1.x;
++                curve.a.x = -curve.a.x;
++                curve.b.x = -curve.b.x;
++            }
++            curve
++        });
++        Self {
++            curves: curves.collect(),
++            even_odd: self.even_odd,
++        }
++    }
++
+     pub(crate) fn even_odd(&self) -> bool {
+         self.even_odd
+     }
+diff --git a/src/platform.rs b/src/platform.rs
+index f5fcfbc9ec0ebe2dcf93aa9a9db3470798d681aa..4881dd843ec1e600d91e7c759d063b8cb4635431 100644
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -2315,7 +2315,10 @@ impl PlatformInputHandler {
+ 
+     pub fn bounds_for_range(&mut self, range_utf16: Range<usize>) -> Option<Bounds<Pixels>> {
+         self.cx
+-            .update(|window, cx| self.handler.bounds_for_range(range_utf16, window, cx))
++            .update(|window, cx| {
++                let bounds = self.handler.bounds_for_range(range_utf16, window, cx)?;
++                Some(window.mirrored_bounds(bounds))
++            })
+             .ok()
+             .flatten()
+     }
+@@ -2323,8 +2326,13 @@ impl PlatformInputHandler {
+     pub fn selection_bounds_for_range(&mut self, range_utf16: Range<usize>) -> Vec<Bounds<Pixels>> {
+         self.cx
+             .update(|window, cx| {
+-                self.handler
+-                    .selection_bounds_for_range(range_utf16, window, cx)
++                let bounds = self
++                    .handler
++                    .selection_bounds_for_range(range_utf16, window, cx);
++                bounds
++                    .into_iter()
++                    .map(|bounds| window.mirrored_bounds(bounds))
++                    .collect()
+             })
+             .unwrap_or_default()
+     }
+@@ -2385,6 +2393,7 @@ impl PlatformInputHandler {
+         Self::compute_ime_candidate_bounds(marked_range, &selection, |range| {
+             self.handler.bounds_for_range(range, window, cx)
+         })
++        .map(|bounds| window.mirrored_bounds(bounds))
+     }
+ 
+     pub fn ime_candidate_bounds(&mut self) -> Option<Bounds<Pixels>> {
+@@ -2398,7 +2407,10 @@ impl PlatformInputHandler {
+     #[allow(unused)]
+     pub fn character_index_for_point(&mut self, point: Point<Pixels>) -> Option<usize> {
+         self.cx
+-            .update(|window, cx| self.handler.character_index_for_point(point, window, cx))
++            .update(|window, cx| {
++                let point = window.mirrored_point(point);
++                self.handler.character_index_for_point(point, window, cx)
++            })
+             .ok()
+             .flatten()
+     }
+diff --git a/src/rtl.rs b/src/rtl.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..aba5614c2749c1b91759a997261bfe05fdf73162
+--- /dev/null
++++ b/src/rtl.rs
+@@ -0,0 +1,366 @@
++//! Arke: a right-to-left user interface, by mirroring each window as a whole.
++//!
++//! Views are laid out, painted and hit-tested as they are for a left-to-right language. Only at
++//! the window's edge is anything turned around: what is painted is mirrored left to right as it
++//! goes into the [`Scene`](crate::Scene), and the positions the platform gives and asks for are
++//! mirrored on their way in and out. It is what Windows does for `WS_EX_LAYOUTRTL`, and no view
++//! has to know of it.
++//!
++//! - Text and pictures keep their own direction and only change places. Each line of text is
++//!   mirrored as one box ([`crate::Window::with_unmirrored`]), so what starts on the left of its
++//!   box starts on the right.
++//! - Icons keep theirs too, except the ones that point somewhere ([`set_directional_icons`]).
++//! - The left and right arrow keys trade places, except with Alt. A text field whose text runs
++//!   left to right takes that back.
++
++use crate::{
++    Bounds, Corners, Edges, FileDropEvent, Pixels, PlatformInput, Point, ScaledPixels, ScrollDelta,
++    TransformationMatrix,
++};
++use std::sync::{
++    OnceLock,
++    atomic::{AtomicBool, Ordering},
++};
++
++#[cfg(not(any(test, feature = "test-support")))]
++static RIGHT_TO_LEFT: AtomicBool = AtomicBool::new(false);
++// Tests run side by side in one process, each on a thread of its own.
++#[cfg(any(test, feature = "test-support"))]
++thread_local! {
++    static RIGHT_TO_LEFT: AtomicBool = const { AtomicBool::new(false) };
++}
++static DIRECTIONAL_ICONS: OnceLock<fn(&str) -> bool> = OnceLock::new();
++
++/// Mirrors every window from its next frame on, for a user interface in a right-to-left language.
++/// Returns whether that is a change; the caller then drops cached text layouts and redraws.
++pub fn set_right_to_left(on: bool) -> bool {
++    with_flag(|flag| flag.swap(on, Ordering::Relaxed) != on)
++}
++
++/// Whether windows are mirrored, for a user interface in a right-to-left language.
++pub fn right_to_left() -> bool {
++    with_flag(|flag| flag.load(Ordering::Relaxed))
++}
++
++#[cfg(not(any(test, feature = "test-support")))]
++fn with_flag<R>(f: impl FnOnce(&AtomicBool) -> R) -> R {
++    f(&RIGHT_TO_LEFT)
++}
++
++#[cfg(any(test, feature = "test-support"))]
++fn with_flag<R>(f: impl FnOnce(&AtomicBool) -> R) -> R {
++    RIGHT_TO_LEFT.with(f)
++}
++
++/// Sets which SVG icons, by asset path, point in a direction and are mirrored with the window.
++/// Only the first call counts.
++pub fn set_directional_icons(points_somewhere: fn(&str) -> bool) {
++    DIRECTIONAL_ICONS.get_or_init(|| points_somewhere);
++}
++
++pub(crate) fn is_directional_icon(path: &str) -> bool {
++    DIRECTIONAL_ICONS.get().is_some_and(|is| is(path))
++}
++
++/// Whether `text` is laid out as a right-to-left paragraph: in a right-to-left user interface,
++/// text with a right-to-left letter in it, wherever it starts ("Arke" may begin a Hebrew
++/// sentence). A path or an address stays left to right whatever its folders are called.
++pub fn is_right_to_left_paragraph(text: &str) -> bool {
++    right_to_left() && !is_address(text) && text.chars().any(is_right_to_left_letter)
++}
++
++fn is_address(text: &str) -> bool {
++    let text = text.trim_start();
++    let mut chars = text.chars();
++    let drive = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
++        && chars.next() == Some(':')
++        && matches!(chars.next(), None | Some('\\' | '/'));
++    let scheme = text.split_once("://").is_some_and(|(scheme, _)| {
++        !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric())
++    });
++    drive || scheme || text.starts_with("\\\\") || text.starts_with('/')
++}
++
++/// A letter of a right-to-left script: the blocks Unicode gives them.
++fn is_right_to_left_letter(c: char) -> bool {
++    matches!(c,
++        '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFC}'
++        | '\u{10800}'..='\u{10FFF}' | '\u{1E800}'..='\u{1EFFF}')
++        && c.is_alphabetic()
++}
++
++/// How a scene turns what is painted into it around.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub(crate) struct Mirror {
++    /// The window's width, in device pixels.
++    pub(crate) width: f32,
++    /// The left and right edges, added up, of the box being painted that is moved to its mirrored
++    /// place but keeps its inside as it is.
++    pub(crate) unmirrored: Option<f32>,
++}
++
++impl Mirror {
++    /// How far right things in the unmirrored box move, in whole pixels so glyphs stay sharp.
++    pub(crate) fn shift(&self) -> Option<f32> {
++        self.unmirrored.map(|edges| (self.width - edges).round())
++    }
++
++    /// `bounds` where they are mirrored to, whatever is being painted.
++    pub(crate) fn across(&self, mut bounds: Bounds<ScaledPixels>) -> Bounds<ScaledPixels> {
++        bounds.origin.x = ScaledPixels(self.width - bounds.origin.x.0 - bounds.size.width.0);
++        bounds
++    }
++
++    /// `bounds` where they are painted.
++    pub(crate) fn bounds(&self, mut bounds: Bounds<ScaledPixels>) -> Bounds<ScaledPixels> {
++        match self.shift() {
++            Some(shift) => {
++                bounds.origin.x = ScaledPixels(bounds.origin.x.0 + shift);
++                bounds
++            }
++            None => self.across(bounds),
++        }
++    }
++
++    pub(crate) fn corners(&self, corners: Corners<ScaledPixels>) -> Corners<ScaledPixels> {
++        if self.unmirrored.is_some() {
++            return corners;
++        }
++        Corners {
++            top_left: corners.top_right,
++            top_right: corners.top_left,
++            bottom_right: corners.bottom_left,
++            bottom_left: corners.bottom_right,
++        }
++    }
++
++    pub(crate) fn edges(&self, edges: Edges<ScaledPixels>) -> Edges<ScaledPixels> {
++        if self.unmirrored.is_some() {
++            return edges;
++        }
++        Edges {
++            left: edges.right,
++            right: edges.left,
++            ..edges
++        }
++    }
++
++    /// `matrix`, which turns or scales a sprite in place, for the sprite moved from `from` to `to`.
++    pub(crate) fn moved(
++        matrix: TransformationMatrix,
++        from: Bounds<ScaledPixels>,
++        to: Bounds<ScaledPixels>,
++    ) -> TransformationMatrix {
++        let by = to.origin.x.0 - from.origin.x.0;
++        let [[xx, _], [yx, _]] = matrix.rotation_scale;
++        TransformationMatrix {
++            translation: [
++                matrix.translation[0] + by - xx * by,
++                matrix.translation[1] - yx * by,
++            ],
++            ..matrix
++        }
++    }
++
++    /// `matrix` followed by the mirroring of the window: the sprite itself is mirrored.
++    pub(crate) fn flipped(&self, matrix: TransformationMatrix) -> TransformationMatrix {
++        TransformationMatrix {
++            rotation_scale: [[-1., 0.], [0., 1.]],
++            translation: [self.width, 0.],
++        }
++        .compose(matrix)
++    }
++}
++
++/// `position` in a window `width` wide, mirrored: from the platform's place to the views' and back.
++pub(crate) fn mirror_point(position: Point<Pixels>, width: Pixels) -> Point<Pixels> {
++    Point {
++        x: width - position.x,
++        y: position.y,
++    }
++}
++
++/// [`mirror_point`] for a rectangle.
++pub(crate) fn mirror_bounds(mut bounds: Bounds<Pixels>, width: Pixels) -> Bounds<Pixels> {
++    bounds.origin.x = width - bounds.right();
++    bounds
++}
++
++/// The positions and sideways movements of `event`, from the platform's to the views'.
++pub(crate) fn mirror_input(event: &mut PlatformInput, width: Pixels) {
++    let flip = |position: &mut Point<Pixels>| *position = mirror_point(*position, width);
++    match event {
++        PlatformInput::MouseDown(e) => flip(&mut e.position),
++        PlatformInput::MouseUp(e) => flip(&mut e.position),
++        PlatformInput::MousePressure(e) => flip(&mut e.position),
++        PlatformInput::MouseMove(e) => flip(&mut e.position),
++        PlatformInput::MouseExited(e) => flip(&mut e.position),
++        PlatformInput::Scroll(e) => {
++            flip(&mut e.position);
++            // Shift with the wheel comes as a sideways scroll: down goes on to what follows.
++            if !e.modifiers.shift {
++                match &mut e.delta {
++                    ScrollDelta::Pixels(delta) => delta.x = -delta.x,
++                    ScrollDelta::Lines(delta) => delta.x = -delta.x,
++                }
++            }
++        }
++        PlatformInput::Pinch(e) => flip(&mut e.position),
++        PlatformInput::LongPress(e) => {
++            flip(&mut e.start_position);
++            flip(&mut e.position);
++        }
++        PlatformInput::TouchDrag(e) => {
++            flip(&mut e.start_position);
++            flip(&mut e.position);
++        }
++        PlatformInput::BackGesture(e) => flip(&mut e.start_position),
++        PlatformInput::Touch(e) => {
++            flip(&mut e.position);
++            if let Some(predicted) = &mut e.predicted_position {
++                flip(predicted);
++            }
++        }
++        PlatformInput::FileDrop(
++            FileDropEvent::Entered { position, .. }
++            | FileDropEvent::Pending { position }
++            | FileDropEvent::Submit { position },
++        ) => flip(position),
++        PlatformInput::FileDrop(FileDropEvent::Exited | FileDropEvent::Ended)
++        | PlatformInput::KeyDown(_)
++        | PlatformInput::KeyUp(_)
++        | PlatformInput::ModifiersChanged(_) => {}
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::{point, px, size};
++
++    fn mirror(unmirrored: Option<f32>) -> Mirror {
++        Mirror {
++            width: 100.,
++            unmirrored,
++        }
++    }
++
++    fn at(x: f32, width: f32) -> Bounds<ScaledPixels> {
++        Bounds {
++            origin: point(ScaledPixels(x), ScaledPixels(0.)),
++            size: size(ScaledPixels(width), ScaledPixels(10.)),
++        }
++    }
++
++    #[test]
++    fn a_box_goes_to_the_other_side_and_a_line_of_text_moves_whole() {
++        assert_eq!(mirror(None).bounds(at(10., 20.)), at(70., 20.));
++        // A line from 10 to 40 goes to 60..90, a glyph 5 into it stays 5 into it.
++        assert_eq!(mirror(Some(50.)).bounds(at(15., 5.)), at(65., 5.));
++    }
++
++    #[test]
++    fn a_turned_icon_turns_about_its_own_place_after_it_moved() {
++        let quarter = TransformationMatrix::unit()
++            .translate(point(ScaledPixels(20.), ScaledPixels(5.)))
++            .rotate(crate::radians(std::f32::consts::FRAC_PI_2))
++            .translate(point(ScaledPixels(-20.), ScaledPixels(-5.)));
++        let from = at(15., 10.);
++        let to = mirror(None).bounds(from);
++        let moved = Mirror::moved(quarter, from, to).transform_bounds(to);
++        assert!((moved.origin.x.0 - to.origin.x.0).abs() < 0.001, "{moved:?}");
++        assert!((moved.origin.y.0).abs() < 0.001, "{moved:?}");
++        let flipped = mirror(None).flipped(quarter).transform_bounds(from);
++        assert!((flipped.origin.x.0 - to.origin.x.0).abs() < 0.001);
++    }
++
++    #[test]
++    fn a_point_mirrored_twice_is_where_it_was() {
++        let at = point(px(12.), px(7.));
++        assert_eq!(mirror_point(mirror_point(at, px(80.)), px(80.)), at);
++    }
++
++    /// A red box at the left of the window with text in it, which counts the clicks on it.
++    struct Boxed(std::rc::Rc<std::cell::Cell<usize>>);
++
++    impl crate::Render for Boxed {
++        fn render(
++            &mut self,
++            _: &mut crate::Window,
++            _: &mut crate::Context<Self>,
++        ) -> impl crate::IntoElement {
++            use crate::{InteractiveElement as _, ParentElement as _, Styled as _};
++            let clicks = self.0.clone();
++            crate::div().size_full().child(
++                crate::div()
++                    .absolute()
++                    .left(px(10.))
++                    .top(px(10.))
++                    .w(px(100.))
++                    .h(px(20.))
++                    .bg(crate::red())
++                    .border_l_2()
++                    .border_color(crate::blue())
++                    .on_mouse_down(crate::MouseButton::Left, move |_, _, _| {
++                        clicks.set(clicks.get() + 1);
++                    })
++                    .child("abc"),
++            )
++        }
++    }
++
++    #[crate::test]
++    fn a_right_to_left_window_paints_and_takes_the_mouse_on_the_other_side(
++        cx: &mut crate::TestAppContext,
++    ) {
++        let clicks = std::rc::Rc::<std::cell::Cell<usize>>::default();
++        let (_, cx) = cx.add_window_view(|_, _| Boxed(clicks.clone()));
++        let press = |x: Pixels, window: &mut crate::Window, cx: &mut crate::App| {
++            let event = crate::MouseDownEvent {
++                button: crate::MouseButton::Left,
++                position: point(x, px(15.)),
++                click_count: 1,
++                ..Default::default()
++            };
++            window.dispatch_platform_event(PlatformInput::MouseDown(event), cx);
++        };
++        cx.update(|window, cx| {
++            press(px(20.), window, cx);
++            assert_eq!(clicks.get(), 1);
++            assert!(cx.text_system().set_right_to_left(true));
++            window.refresh();
++        });
++        cx.run_until_parked();
++        cx.update(|window, cx| {
++            let (width, scale) = (window.viewport_size().width, window.scale_factor());
++            let scene = &window.rendered_frame.scene;
++            let painted = |color: crate::Hsla| {
++                let quad = scene
++                    .quads
++                    .iter()
++                    .find(|quad| quad.background == color.into())
++                    .expect("the box is painted");
++                quad.bounds.intersect(&quad.content_mask.bounds)
++            };
++            // The border is a strip of its own, on the right now.
++            assert_eq!(painted(crate::red()).left(), (width - px(110.)).scale(scale));
++            assert_eq!(painted(crate::blue()).right(), (width - px(10.)).scale(scale));
++            assert_eq!(painted(crate::blue()).size.width, px(2.).scale(scale));
++            press(px(20.), window, cx);
++            assert_eq!(clicks.get(), 1, "nothing is there any more");
++            press(width - px(20.), window, cx);
++            assert_eq!(clicks.get(), 2);
++            cx.text_system().set_right_to_left(false);
++        });
++    }
++
++    #[test]
++    fn a_path_is_an_address_and_a_sentence_is_not() {
++        for text in ["C:\\\u{5d0}", "\\\\nas\\\u{5d0}", "/home/\u{5d0}", "https://\u{5d0}"] {
++            assert!(is_address(text), "{text}");
++        }
++        for text in ["Arke \u{5d0}", "\u{5d0} C:\\", "a: \u{5d0}", ""] {
++            assert!(!is_address(text), "{text}");
++        }
++    }
++}
+diff --git a/src/scene.rs b/src/scene.rs
+index ee8b9c8f985f1a297c4280da742533252d4564c9..f141b023f7c8e49402eb2a54ac646599b06c4fb5 100644
+--- a/src/scene.rs
++++ b/src/scene.rs
+@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
+ use crate::{
+     AtlasTextureId, AtlasTile, Background, Bounds, ContentMask, Corners, Edges, HitboxId, Hsla,
+     NativeViewId, Path, PathTiles, Pixels, Point, Radians, ScaledPixels, Size, TimedTransformation,
+-    bounds_tree::BoundsTree,
++    bounds_tree::BoundsTree, rtl::Mirror,
+ };
+ use smallvec::SmallVec;
+ use std::{
+@@ -38,6 +38,15 @@ impl PaddedBool32 {
+     }
+ }
+ 
++/// Arke: `sprite` where a right-to-left window paints it, the picture itself as it is.
++fn mirrored_sprite(mirror: &Mirror, mut sprite: MonochromeSprite) -> MonochromeSprite {
++    let from = sprite.bounds;
++    sprite.bounds = mirror.bounds(from);
++    sprite.transformation = Mirror::moved(sprite.transformation, from, sprite.bounds);
++    sprite.content_mask.bounds = mirror.across(sprite.content_mask.bounds);
++    sprite
++}
++
+ struct Layer {
+     primitives: SmallVec<[Range<usize>; 1]>,
+     bounds: Bounds<ScaledPixels>,
+@@ -65,6 +74,8 @@ pub struct Scene {
+     pub surfaces: Vec<PaintSurface>,
+     pub native_views: Vec<PaintNativeView>,
+     animations: Vec<SpriteAnimation>,
++    /// Arke: set while a right-to-left window is painted (`rtl.rs`).
++    pub(crate) mirror: Option<Mirror>,
+ }
+ 
+ #[expect(missing_docs)]
+@@ -92,6 +103,38 @@ impl Scene {
+         &mut self,
+         mut sprite: MonochromeSprite,
+         mut animation: SpriteAnimation,
++    ) {
++        if let Some(mirror) = self.mirror {
++            let from = sprite.bounds;
++            sprite = mirrored_sprite(&mirror, sprite);
++            animation.center.x +=
++                Pixels((sprite.bounds.origin.x.0 - from.origin.x.0) / animation.scale_factor);
++        }
++        self.insert_placed_animated_sprite(sprite, animation);
++    }
++
++    /// Arke: [`Self::insert_directional_sprite`] for an animated icon.
++    pub(crate) fn insert_animated_directional_sprite(
++        &mut self,
++        mut sprite: MonochromeSprite,
++        mut animation: SpriteAnimation,
++    ) {
++        match self.mirror {
++            Some(mirror) if mirror.unmirrored.is_none() => {
++                sprite.transformation = mirror.flipped(sprite.transformation);
++                sprite.content_mask.bounds = mirror.across(sprite.content_mask.bounds);
++                animation.flip = Some(mirror);
++                self.insert_placed_animated_sprite(sprite, animation);
++            }
++            _ => self.insert_animated_sprite(sprite, animation),
++        }
++    }
++
++    /// Arke: a sprite that is already where the window paints it.
++    fn insert_placed_animated_sprite(
++        &mut self,
++        mut sprite: MonochromeSprite,
++        mut animation: SpriteAnimation,
+     ) {
+         sprite.animation = SpriteAnimationId(self.animations.len() as u32);
+         animation.base_color = sprite.color;
+@@ -124,6 +167,9 @@ impl Scene {
+             };
+             let pose = animation.transformation.at(elapsed);
+             sprite.transformation = pose.into_matrix(animation.center, animation.scale_factor);
++            if let Some(mirror) = &animation.flip {
++                sprite.transformation = mirror.flipped(sprite.transformation);
++            }
+             sprite.color = animation.base_color.opacity(pose.alpha_factor());
+         }
+     }
+@@ -218,7 +264,23 @@ impl Scene {
+     }
+ 
+     pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
+-        self.try_insert_primitive(primitive.into());
++        let mut primitive = primitive.into();
++        if let Some(mirror) = &self.mirror {
++            primitive.mirror(mirror);
++        }
++        self.try_insert_primitive(primitive);
++    }
++
++    /// Arke: an icon that points somewhere, itself mirrored in a right-to-left window.
++    pub(crate) fn insert_directional_sprite(&mut self, mut sprite: MonochromeSprite) {
++        match self.mirror {
++            Some(mirror) if mirror.unmirrored.is_none() => {
++                sprite.transformation = mirror.flipped(sprite.transformation);
++                sprite.content_mask.bounds = mirror.across(sprite.content_mask.bounds);
++                self.try_insert_primitive(sprite.into());
++            }
++            _ => self.insert_primitive(sprite),
++        }
+     }
+ 
+     /// Returns whether the primitive was kept, rather than clipped away.
+@@ -292,9 +354,10 @@ impl Scene {
+                         && let Some(animation) =
+                             prev_scene.animations.get(sprite.animation.0 as usize)
+                     {
+-                        self.insert_animated_sprite(*sprite, *animation);
++                        // Arke: both were placed when they were painted, mirrored or not.
++                        self.insert_placed_animated_sprite(*sprite, *animation);
+                     } else {
+-                        self.insert_primitive(primitive.clone());
++                        self.try_insert_primitive(primitive.clone());
+                     }
+                 }
+                 PaintOperation::StartLayer => self.push_layer(),
+@@ -546,6 +609,46 @@ impl Primitive {
+             .intersect(&self.content_mask().bounds)
+     }
+ 
++    /// Arke: moves the primitive to where a right-to-left window paints it. A path is mirrored
++    /// before it is cut into tiles ([`Path::mirrored`]).
++    fn mirror(&mut self, mirror: &Mirror) {
++        match self {
++            Primitive::Shadow(shadow) => {
++                shadow.bounds = mirror.bounds(shadow.bounds);
++                shadow.corner_radii = mirror.corners(shadow.corner_radii);
++                shadow.shape_bounds = mirror.bounds(shadow.shape_bounds);
++                shadow.shape_corner_radii = mirror.corners(shadow.shape_corner_radii);
++                shadow.content_mask.bounds = mirror.across(shadow.content_mask.bounds);
++            }
++            Primitive::Quad(quad) => *quad = quad.mirrored(mirror),
++            Primitive::Path(_) => {}
++            Primitive::Underline(underline) => {
++                underline.bounds = mirror.bounds(underline.bounds);
++                underline.content_mask.bounds = mirror.across(underline.content_mask.bounds);
++            }
++            Primitive::MonochromeSprite(sprite) => *sprite = mirrored_sprite(mirror, *sprite),
++            Primitive::SubpixelSprite(sprite) => {
++                let from = sprite.bounds;
++                sprite.bounds = mirror.bounds(from);
++                sprite.transformation = Mirror::moved(sprite.transformation, from, sprite.bounds);
++                sprite.content_mask.bounds = mirror.across(sprite.content_mask.bounds);
++            }
++            Primitive::PolychromeSprite(sprite) => {
++                sprite.bounds = mirror.bounds(sprite.bounds);
++                sprite.corner_radii = mirror.corners(sprite.corner_radii);
++                sprite.content_mask.bounds = mirror.across(sprite.content_mask.bounds);
++            }
++            Primitive::Surface(surface) => {
++                surface.bounds = mirror.bounds(surface.bounds);
++                surface.content_mask.bounds = mirror.across(surface.content_mask.bounds);
++            }
++            Primitive::NativeView(view) => {
++                view.bounds = mirror.bounds(view.bounds);
++                view.content_mask.bounds = mirror.across(view.content_mask.bounds);
++            }
++        }
++    }
++
+     pub fn content_mask(&self) -> &ContentMask<ScaledPixels> {
+         match self {
+             Primitive::Shadow(shadow) => &shadow.content_mask,
+@@ -874,6 +977,20 @@ pub struct Quad {
+     pub border_widths: Edges<ScaledPixels>,
+ }
+ 
++impl Quad {
++    /// Arke: the quad where a right-to-left window paints it.
++    pub(crate) fn mirrored(mut self, mirror: &Mirror) -> Self {
++        self.bounds = mirror.bounds(self.bounds);
++        self.corner_radii = mirror.corners(self.corner_radii);
++        self.border_widths = mirror.edges(self.border_widths);
++        if mirror.unmirrored.is_none() {
++            self.background = self.background.mirrored();
++        }
++        self.content_mask.bounds = mirror.across(self.content_mask.bounds);
++        self
++    }
++}
++
+ impl From<Quad> for Primitive {
+     fn from(quad: Quad) -> Self {
+         Primitive::Quad(quad)
+@@ -1101,6 +1218,8 @@ pub(crate) struct SpriteAnimation {
+     scale_factor: f32,
+     base_color: Hsla,
+     sprite_index: usize,
++    /// Arke: set for an icon mirrored with a right-to-left window.
++    flip: Option<Mirror>,
+ }
+ 
+ impl SpriteAnimation {
+@@ -1115,6 +1234,7 @@ impl SpriteAnimation {
+             scale_factor,
+             base_color: Hsla::default(),
+             sprite_index: usize::MAX,
++            flip: None,
+         }
+     }
+ }
+diff --git a/src/text_system.rs b/src/text_system.rs
+index e4cefbe42cdc800b5c2e8c1891837c8a3fe9e6cc..b3044485ba9c40acc16b3b7deb6ff80b1208865c 100644
+--- a/src/text_system.rs
++++ b/src/text_system.rs
+@@ -330,6 +330,16 @@ impl TextSystem {
+         }
+     }
+ 
++    /// Arke: [`crate::set_right_to_left`], and forgets the text laid out for the other direction.
++    pub fn set_right_to_left(&self, on: bool) -> bool {
++        let changed = crate::set_right_to_left(on);
++        if changed {
++            self.wrapper_pool.lock().values_mut().for_each(Vec::clear);
++            self.font_generation.fetch_add(1, Ordering::Release);
++        }
++        changed
++    }
++
+     /// Takes the receiver for missing-glyph reports.
+     ///
+     /// Only one receiver is available for each text system. Returns `None` when
+diff --git a/src/text_system/line.rs b/src/text_system/line.rs
+index ed3d4a7bb3ecb3a35c92673a612594b472fb489f..fdbc3e40dcc7fcbf43851239e147deda286d9d80 100644
+--- a/src/text_system/line.rs
++++ b/src/text_system/line.rs
+@@ -543,7 +543,8 @@ fn paint_line(
+         &mut Window,
+     ),
+ ) -> Result<()> {
+-    window.paint_layer(|window| {
++    let turned = window.is_mirroring();
++    let painted = window.paint_layer(|window| {
+         let padding_top = (line_height - layout.ascent - layout.descent) / 2.;
+         let baseline_offset = point(px(0.), padding_top + layout.ascent);
+         let underline_y_offset = underline_y_offset(line_height, layout.ascent, layout.descent);
+@@ -565,6 +566,9 @@ fn paint_line(
+             ),
+             origin.y,
+         );
++        if turned {
++            unmirror_row(window, glyph_origin.x, px(0.), layout, wraps.peek());
++        }
+         let mut prev_glyph_position = Point::default();
+         let mut max_glyph_size = size(px(0.), px(0.));
+         let mut first_glyph_x = origin.x;
+@@ -627,6 +631,15 @@ fn paint_line(
+                         wraps.peek(),
+                     );
+                     glyph_origin.y += line_height;
++                    if turned {
++                        unmirror_row(
++                            window,
++                            glyph_origin.x,
++                            glyph.position.x,
++                            layout,
++                            wraps.peek(),
++                        );
++                    }
+                 }
+                 prev_glyph_position = glyph.position;
+ 
+@@ -784,7 +797,11 @@ fn paint_line(
+         }
+ 
+         Ok(())
+-    })
++    });
++    if turned {
++        window.set_unmirrored(None);
++    }
++    painted
+ }
+ 
+ /// Painting backgrounds walks every glyph and opens a layer, so callers skip it when there's
+@@ -806,7 +823,8 @@ fn paint_line_background(
+     window: &mut Window,
+     cx: &mut App,
+ ) -> Result<()> {
+-    window.paint_layer(|window| {
++    let turned = window.is_mirroring();
++    let painted = window.paint_layer(|window| {
+         let mut decoration_runs = decoration_runs.iter();
+         let mut wraps = wrap_boundaries.iter().peekable();
+         let mut run_end = 0;
+@@ -823,6 +841,9 @@ fn paint_line_background(
+             ),
+             origin.y,
+         );
++        if turned {
++            unmirror_row(window, glyph_origin.x, px(0.), layout, wraps.peek());
++        }
+         let mut prev_glyph_position = Point::default();
+         let mut max_glyph_size = size(px(0.), px(0.));
+         for (run_ix, run) in layout.runs.iter().enumerate() {
+@@ -862,6 +883,15 @@ fn paint_line_background(
+                         wraps.peek(),
+                     );
+                     glyph_origin.y += line_height;
++                    if turned {
++                        unmirror_row(
++                            window,
++                            glyph_origin.x,
++                            glyph.position.x,
++                            layout,
++                            wraps.peek(),
++                        );
++                    }
+                 }
+                 prev_glyph_position = glyph.position;
+ 
+@@ -934,7 +964,26 @@ fn paint_line_background(
+         }
+ 
+         Ok(())
+-    })
++    });
++    if turned {
++        window.set_unmirrored(None);
++    }
++    painted
++}
++
++/// Arke: in a right-to-left window, each row of text is moved to its mirrored place as one box and
++/// stays readable. The row starts at `left`, `from` along the shaped line.
++fn unmirror_row(
++    window: &mut Window,
++    left: Pixels,
++    from: Pixels,
++    layout: &LineLayout,
++    wrap_boundary: Option<&&WrapBoundary>,
++) {
++    let to = wrap_boundary.map_or(layout.width, |boundary| {
++        layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix].position.x
++    });
++    window.set_unmirrored(Some((left, left + to - from)));
+ }
+ 
+ fn aligned_origin_x(
+diff --git a/src/text_system/line_layout.rs b/src/text_system/line_layout.rs
+index df872720be7c75c567b881f469e960cd12e57452..c4511ca1057a5f2a26dc192d0659f3e628fa45c4 100644
+--- a/src/text_system/line_layout.rs
++++ b/src/text_system/line_layout.rs
+@@ -570,6 +570,21 @@ impl WrappedLineLayout {
+         self._index_for_position(position, line_height, true)
+     }
+ 
++    /// Arke: how wide the text is on the row at height `y`. A right-to-left window moves a row
++    /// as one box, so a place on it counts from the box's other edge.
++    pub fn row_width(&self, y: Pixels, line_height: Pixels) -> Pixels {
++        let row = (y / line_height) as usize;
++        let start_of = |row: usize| {
++            self.wrap_boundaries.get(row).map(|boundary| {
++                self.unwrapped_layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix]
++                    .position
++                    .x
++            })
++        };
++        let start = row.checked_sub(1).and_then(start_of).unwrap_or_default();
++        start_of(row).unwrap_or(self.unwrapped_layout.width) - start
++    }
++
+     fn _index_for_position(
+         &self,
+         position: Point<Pixels>,
+diff --git a/src/window.rs b/src/window.rs
+index 926dddae8a2dc054121a9f60708bd5d3146688c0..681d37f518bf030e691c535b849ef36a2a174ce2 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -1732,7 +1732,11 @@ impl Window {
+ 
+         let display_id = platform_window.display().map(|display| display.id());
+         let sprite_atlas = platform_window.sprite_atlas();
+-        let mouse_position = platform_window.mouse_position();
++        let mut mouse_position = platform_window.mouse_position();
++        if crate::right_to_left() {
++            mouse_position =
++                crate::rtl::mirror_point(mouse_position, platform_window.content_size().width);
++        }
+         let modifiers = platform_window.modifiers();
+         let capslock = platform_window.capslock();
+         let appearance = platform_window.appearance();
+@@ -2304,7 +2308,9 @@ impl Window {
+         platform_window.on_input({
+             let mut cx = cx.to_async();
+             Box::new(move |event| {
+-                match handle.update(&mut cx, |_, window, cx| window.dispatch_event(event, cx)) {
++                match handle.update(&mut cx, |_, window, cx| {
++                    window.dispatch_platform_event(event, cx)
++                }) {
+                     Ok(result) => result,
+                     // Arke: input Windows still delivers to a window that was just closed (the
+                     // release of the middle click that closed its last tab, #1283) has nowhere
+@@ -2353,6 +2359,7 @@ impl Window {
+                 handle
+                     .update(&mut cx, |_, window, _cx| {
+                         // Arke (#658): what is at the point asked about, in the frame on screen.
++                        let position = window.mirrored_point(position);
+                         let hit = window.rendered_frame.hit_test(position);
+                         for (area, hitbox) in &window.rendered_frame.window_control_hitboxes {
+                             if hit.ids.contains(&hitbox.id) {
+@@ -2378,7 +2385,7 @@ impl Window {
+                 // updated, in which case the event stays with GPUI.
+                 handle
+                     .update(&mut cx, |_, window, _| {
+-                        window.hit_test_native_view(position)
++                        window.hit_test_native_view(window.mirrored_point(position))
+                     })
+                     .ok()
+                     .flatten()
+@@ -2920,7 +2927,8 @@ impl Window {
+     /// Start an interactive window resize operation if this window is resizable.
+     pub fn start_window_resize(&self, edge: ResizeEdge) {
+         if self.is_resizable {
+-            self.platform_window.start_window_resize(edge);
++            self.platform_window
++                .start_window_resize(Self::mirrored_edge(edge));
+         }
+     }
+ 
+@@ -3246,7 +3254,7 @@ impl Window {
+         self.viewport_size = self.platform_window.content_size();
+         self.last_window_bounds = self.platform_window.window_bounds();
+         cx.sync_window_update_entry(self);
+-        self.mouse_position = self.platform_window.mouse_position();
++        self.mouse_position = self.mirrored_point(self.platform_window.mouse_position());
+ 
+         self.refresh();
+ 
+@@ -3470,7 +3478,8 @@ impl Window {
+ 
+     /// Opens the native title bar context menu, useful when implementing client side decorations (Wayland and X11)
+     pub fn show_window_menu(&self, position: Point<Pixels>) {
+-        self.platform_window.show_window_menu(position)
++        self.platform_window
++            .show_window_menu(self.mirrored_point(position))
+     }
+ 
+     /// Handle window movement for Linux and macOS.
+@@ -3993,6 +4002,11 @@ impl Window {
+                 self.rendered_frame.input_handlers.push(Some(input_handler));
+             }
+         }
++        // Arke: whole pixels, so what is mirrored stays as sharp as it was.
++        self.next_frame.scene.mirror = crate::right_to_left().then(|| crate::rtl::Mirror {
++            width: (self.viewport_size.width.0 * self.scale_factor).round(),
++            unmirrored: None,
++        });
+         if !cx.mode.skip_drawing() {
+             self.draw_roots(cx);
+             #[cfg(feature = "profiler")]
+@@ -5261,7 +5275,17 @@ impl Window {
+         self.insert_quad(quad);
+     }
+ 
+-    fn insert_quad(&mut self, quad: Quad) {
++    /// Arke: mirrored before it is split below, since the strips are masks in the quad's own place.
++    fn insert_quad(&mut self, mut quad: Quad) {
++        let mirror = self.next_frame.scene.mirror.take();
++        if let Some(mirror) = &mirror {
++            quad = quad.mirrored(mirror);
++        }
++        self.insert_placed_quad(quad);
++        self.next_frame.scene.mirror = mirror;
++    }
++
++    fn insert_placed_quad(&mut self, quad: Quad) {
+         let has_background = !quad.background.is_transparent();
+         let has_border =
+             quad.border_widths != Edges::default() && !quad.border_color.is_transparent();
+@@ -5360,7 +5384,15 @@ impl Window {
+         let scale_factor = self.scale_factor();
+         let content_mask = self.content_mask();
+         let opacity = self.element_opacity();
+-        let color: Background = color.into();
++        let mut color: Background = color.into();
++        let (mut path, mut content_mask) = (path, content_mask);
++        if let Some(mirror) = &self.next_frame.scene.mirror {
++            path = path.mirrored(mirror, scale_factor);
++            content_mask.bounds = self.mirrored_bounds(content_mask.bounds);
++            if mirror.unmirrored.is_none() {
++                color = color.mirrored();
++            }
++        }
+         self.next_frame.scene.insert_primitive(PaintedPath::new(
+             path,
+             scale_factor,
+@@ -5614,6 +5646,7 @@ impl Window {
+         let element_opacity = self.element_opacity();
+         let bounds = self.snap_bounds(bounds);
+ 
++        let directional = crate::rtl::is_directional_icon(&path);
+         let params = RenderSvgParams {
+             path,
+             size: bounds.size.map(|pixels| {
+@@ -5659,10 +5692,15 @@ impl Window {
+             transformation,
+         };
+         match animation {
++            Some(animation) if directional => self
++                .next_frame
++                .scene
++                .insert_animated_directional_sprite(sprite, animation),
+             Some(animation) => self
+                 .next_frame
+                 .scene
+                 .insert_animated_sprite(sprite, animation),
++            None if directional => self.next_frame.scene.insert_directional_sprite(sprite),
+             None => self.next_frame.scene.insert_primitive(sprite),
+         }
+ 
+@@ -6298,6 +6336,104 @@ impl Window {
+             .unwrap_or_else(|| action.name().to_string())
+     }
+ 
++    /// Arke: `position` in this window mirrored when the user interface is right to left: from
++    /// the platform's place to the views', and from the views' to the platform's.
++    pub fn mirrored_point(&self, position: Point<Pixels>) -> Point<Pixels> {
++        if crate::right_to_left() {
++            crate::rtl::mirror_point(position, self.viewport_size.width)
++        } else {
++            position
++        }
++    }
++
++    /// Arke: [`Self::mirrored_point`] for a rectangle.
++    pub fn mirrored_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
++        if crate::right_to_left() {
++            crate::rtl::mirror_bounds(bounds, self.viewport_size.width)
++        } else {
++            bounds
++        }
++    }
++
++    /// Arke: paints with `f` a box from `left` to `right` that a right-to-left window moves to
++    /// its mirrored place but doesn't turn around inside, as a line of text is. In a box that
++    /// already isn't turned around it changes nothing.
++    pub fn with_unmirrored<R>(
++        &mut self,
++        left: Pixels,
++        right: Pixels,
++        f: impl FnOnce(&mut Self) -> R,
++    ) -> R {
++        if !self.is_mirroring() {
++            return f(self);
++        }
++        self.set_unmirrored(Some((left, right)));
++        let result = f(self);
++        self.set_unmirrored(None);
++        result
++    }
++
++    /// Arke: what is painted from here on is in a box between these edges that isn't turned
++    /// around inside, or in none. Call it only where [`Self::is_mirroring`] held to begin with.
++    pub(crate) fn set_unmirrored(&mut self, edges: Option<(Pixels, Pixels)>) {
++        let scale_factor = self.scale_factor;
++        if let Some(mirror) = &mut self.next_frame.scene.mirror {
++            mirror.unmirrored = edges.map(|(left, right)| (left.0 + right.0) * scale_factor);
++        }
++    }
++
++    /// Arke: the edge of the platform's window that `edge` is seen on.
++    fn mirrored_edge(edge: ResizeEdge) -> ResizeEdge {
++        if !crate::right_to_left() {
++            return edge;
++        }
++        match edge {
++            ResizeEdge::Top | ResizeEdge::Bottom => edge,
++            ResizeEdge::TopRight => ResizeEdge::TopLeft,
++            ResizeEdge::Right => ResizeEdge::Left,
++            ResizeEdge::BottomRight => ResizeEdge::BottomLeft,
++            ResizeEdge::BottomLeft => ResizeEdge::BottomRight,
++            ResizeEdge::Left => ResizeEdge::Right,
++            ResizeEdge::TopLeft => ResizeEdge::TopRight,
++        }
++    }
++
++    /// Arke: whether what is painted now is turned around by a right-to-left window.
++    pub(crate) fn is_mirroring(&self) -> bool {
++        self.next_frame
++            .scene
++            .mirror
++            .is_some_and(|mirror| mirror.unmirrored.is_none())
++    }
++
++    /// Arke: [`Self::dispatch_event`] for an event of the platform's, whose positions are mirrored
++    /// in a right-to-left window, as are the left and right arrow keys.
++    pub fn dispatch_platform_event(
++        &mut self,
++        mut event: PlatformInput,
++        cx: &mut App,
++    ) -> DispatchEventResult {
++        if crate::right_to_left() {
++            crate::rtl::mirror_input(&mut event, self.viewport_size.width);
++            let keystroke = match &mut event {
++                PlatformInput::KeyDown(event) => Some(&mut event.keystroke),
++                PlatformInput::KeyUp(event) => Some(&mut event.keystroke),
++                _ => None,
++            };
++            if let Some(keystroke) = keystroke
++                && !keystroke.modifiers.alt
++                && let Some(other) = match keystroke.key.as_str() {
++                    "left" => Some("right"),
++                    "right" => Some("left"),
++                    _ => None,
++                }
++            {
++                keystroke.key = other.into();
++            }
++        }
++        self.dispatch_event(event, cx)
++    }
++
+     /// Dispatch a mouse, keyboard, or touch event on the window.
+     #[profiling::function]
+     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {

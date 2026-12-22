@@ -439,6 +439,9 @@ impl<E: Element> Drawable<E> {
                             let node_id = global_id.accesskit_node_id();
                             let mut node = accesskit::Node::new(role);
                             let scale = window.scale_factor();
+                            // Arke: where it is on screen.
+                            let views_bounds = bounds;
+                            let bounds = window.mirrored_bounds(bounds);
                             node.set_bounds(accesskit::Rect {
                                 x0: (bounds.origin.x.0 * scale) as f64,
                                 y0: (bounds.origin.y.0 * scale) as f64,
@@ -446,7 +449,7 @@ impl<E: Element> Drawable<E> {
                                 y1: ((bounds.origin.y.0 + bounds.size.height.0) * scale) as f64,
                             });
                             self.element.write_a11y_info(&mut node);
-                            window.a11y.node_bounds.insert(node_id, bounds);
+                            window.a11y.node_bounds.insert(node_id, views_bounds);
                             pushed_a11y_node = window.a11y.nodes.push(node_id, node);
                             #[cfg(debug_assertions)]
                             if pushed_a11y_node {

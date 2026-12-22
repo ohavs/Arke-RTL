@@ -50,7 +50,8 @@ pub fn format_size_column(bytes: u64) -> String {
 fn format_kb(bytes: u64, step: u64) -> String {
     let kb = bytes.div_ceil(step);
     let digits = kb.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + 3);
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + 6);
+    out.push_str(number_mark());
     for (i, ch) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
@@ -61,12 +62,24 @@ fn format_kb(bytes: u64, step: u64) -> String {
     out
 }
 
+/// What goes before a number with a Latin unit: in Hebrew text "5 MB" would otherwise be drawn as
+/// "MB 5", the number and the unit each going by the text around them. A left-to-right mark, which
+/// draws nothing, keeps them together.
+fn number_mark() -> &'static str {
+    if arke_lang::is_right_to_left(&rust_i18n::locale()) {
+        "\u{200E}"
+    } else {
+        ""
+    }
+}
+
 /// File size in base 1000 if `decimal`, otherwise 1024.
 pub fn format_size_base(bytes: u64, decimal: bool) -> String {
     const UNITS: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
     let step = if decimal { 1000.0 } else { 1024.0 };
+    let mark = number_mark();
     if (bytes as f64) < step {
-        return format!("{bytes} B");
+        return format!("{mark}{bytes} B");
     }
     let mut value = bytes as f64;
     let mut unit = 0;
@@ -75,9 +88,9 @@ pub fn format_size_base(bytes: u64, decimal: bool) -> String {
         unit += 1;
     }
     if value < 10.0 {
-        format!("{value:.1} {}", UNITS[unit])
+        format!("{mark}{value:.1} {}", UNITS[unit])
     } else {
-        format!("{value:.0} {}", UNITS[unit])
+        format!("{mark}{value:.0} {}", UNITS[unit])
     }
 }
 

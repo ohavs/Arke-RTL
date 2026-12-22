@@ -61,7 +61,7 @@ impl Workspace {
             self.close_tab_ghost(cx);
             return;
         };
-        let screen = window.bounds().origin + local;
+        let screen = window.bounds().origin + window.mirrored_point(local);
         let hint: SharedString = if self.arke_window_at(screen, window, cx).is_some() {
             t!("tabs.drop_into_window").into()
         } else if self.tabs.len() > 1 {
@@ -73,11 +73,17 @@ impl Workspace {
         };
         let (x, y) = crate::popup::to_screen(window, local);
         let offset = (GHOST_OFFSET * window.scale_factor()).round() as i32;
-        let at = (x + offset, y + offset);
+        // Ahead of the pointer, as the drag image is in the window.
+        let across = if gpui::right_to_left() {
+            -offset
+        } else {
+            offset
+        };
+        let at = (x + across, y + offset);
         // Near the right or bottom edge it goes to the other side of the pointer.
         let moved = crate::popup::Moved {
             at,
-            flip: (x - offset, y - offset),
+            flip: (x - across, y - offset),
         };
         if let Some(ghost) = &self.tab_ghost {
             let changed = *ghost.hint.borrow() != hint;

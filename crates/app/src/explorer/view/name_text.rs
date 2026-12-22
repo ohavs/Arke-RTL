@@ -81,7 +81,10 @@ impl NameText {
                     top + row_h * row as f32 + (row_h - height) / 2.,
                 );
                 let mark = Bounds::new(origin, size(span.end - span.start, height));
-                window.paint_quad(fill(mark, self.wash).corner_radii(theme::r_4()));
+                // With the row it is under, which a right-to-left window moves whole.
+                window.with_unmirrored(left, left + row_w, |window| {
+                    window.paint_quad(fill(mark, self.wash).corner_radii(theme::r_4()));
+                });
             }
             top += row_h * rows.len() as f32;
             // Past the line and the line break after it.

@@ -90,6 +90,16 @@ impl ScreenRect {
         self.bottom - self.top
     }
 
+    /// It seen in a mirror standing at x = 0. Placing a popup in a right-to-left window is
+    /// placing it among mirrored rectangles, then mirroring its place back.
+    const fn mirrored(self) -> Self {
+        Self {
+            left: -self.right,
+            right: -self.left,
+            ..self
+        }
+    }
+
     const fn contains(self, x: i32, y: i32) -> bool {
         x >= self.left && x < self.right && y >= self.top && y < self.bottom
     }
@@ -458,24 +468,42 @@ impl PopupState {
     }
 
     /// Where the panel goes for a panel of `panel` size, and whether it opens to the left.
+    ///
+    /// In a right-to-left window everything is the other way round, "left" too: it is the side
+    /// a level opens to when it doesn't open to the usual one.
     fn target(&self, panel: Size<Pixels>) -> Option<(ScreenRect, bool)> {
+        let turned = gpui::right_to_left();
+        let rect = |rect: ScreenRect| if turned { rect.mirrored() } else { rect };
+        let at = |(x, y): (i32, i32)| (if turned { -x } else { x }, y);
         let monitor = self.monitor.get();
         let scale = monitor.scale;
         let size = (
             (f32::from(panel.width) * scale).ceil() as i32,
             (f32::from(panel.height) * scale).ceil() as i32,
         );
-        let work = monitor.work;
-        Some(match &self.anchor {
+        let work = rect(monitor.work);
+        let (placed, left) = match &self.anchor {
             Anchor::At(x, y) => match self.moved_to.get() {
-                Some(moved) => (place_moved(moved, size, work), false),
-                None => (place_at((*x, *y), size, work), false),
+                Some(moved) => {
+                    let moved = Moved {
+                        at: at(moved.at),
+                        flip: at(moved.flip),
+                    };
+                    (place_moved(moved, size, work), false)
+                }
+                None => (place_at(at((*x, *y)), size, work), false),
             },
             Anchor::Below {
                 control,
                 align_right,
             } => (
-                place_below(*control, size, work, *align_right, phys(DROP_GAP, scale)),
+                place_below(
+                    rect(*control),
+                    size,
+                    work,
+                    *align_right,
+                    phys(DROP_GAP, scale),
+                ),
                 false,
             ),
             Anchor::Beside { parent, row, pad } => {
@@ -486,7 +514,7 @@ impl PopupState {
                     + phys(f32::from(row.top()), parent.monitor.get().scale)
                     - phys(f32::from(*pad), scale);
                 place_beside(
-                    parent_panel,
+                    rect(parent_panel),
                     row_top,
                     size,
                     work,
@@ -494,7 +522,8 @@ impl PopupState {
                     phys(OVERLAP, scale),
                 )
             }
-        })
+        };
+        Some((rect(placed), left))
     }
 
     /// After the panel was laid out at `bounds` in its window: moves the window where it goes.
@@ -566,8 +595,13 @@ impl PopupState {
     ) -> Option<Point<Pixels>> {
         let frame = self.frame.get()?;
         let scale = self.monitor.get().scale;
+        let x = f32::from(position.x) * scale;
         let screen = (
-            frame.left as f32 + f32::from(position.x) * scale,
+            if gpui::right_to_left() {
+                frame.right as f32 - x
+            } else {
+                frame.left as f32 + x
+            },
             frame.top as f32 + f32::from(position.y) * scale,
         );
         main.update(cx, |_, window, _| {
@@ -577,6 +611,7 @@ impl PopupState {
                 px(screen.0 / main_scale) - origin.x,
                 px(screen.1 / main_scale) - origin.y,
             );
+            let at = window.mirrored_point(at);
             Bounds::new(Point::default(), window.viewport_size())
                 .contains(&at)
                 .then_some(at)
@@ -666,7 +701,7 @@ fn monitor_for(
                 align_right,
             },
         ) => {
-            let x = if *align_right {
+            let x = if *align_right != gpui::right_to_left() {
                 control.right - 1
             } else {
                 control.left
@@ -1089,6 +1124,7 @@ impl Render for PopupView {
 pub fn to_screen(window: &Window, position: Point<Pixels>) -> (i32, i32) {
     let origin = window.bounds().origin;
     let scale = window.scale_factor();
+    let position = window.mirrored_point(position);
     (
         phys(f32::from(origin.x + position.x), scale),
         phys(f32::from(origin.y + position.y), scale),
@@ -1097,12 +1133,12 @@ pub fn to_screen(window: &Window, position: Point<Pixels>) -> (i32, i32) {
 
 /// `bounds` in `window` (logical pixels) on the screen, in physical pixels.
 pub fn rect_to_screen(window: &Window, bounds: Bounds<Pixels>) -> ScreenRect {
-    let (left, top) = to_screen(window, bounds.origin);
-    let (right, bottom) = to_screen(window, bounds.bottom_right());
+    let (from, top) = to_screen(window, bounds.origin);
+    let (to, bottom) = to_screen(window, bounds.bottom_right());
     ScreenRect {
-        left,
+        left: from.min(to),
         top,
-        right,
+        right: from.max(to),
         bottom,
     }
 }
@@ -1271,6 +1307,15 @@ mod tests {
             },
             above
         ));
+    }
+
+    #[test]
+    fn a_menu_of_a_right_to_left_window_opens_the_other_way() {
+        let work = ScreenRect::new(0, 0, 1920, 1040).mirrored();
+        let place = |x: i32| place_at((-x, 100), (200, 300), work).mirrored();
+        assert_eq!(place(500), ScreenRect::new(300, 100, 200, 300));
+        // No room on the left: right of the pointer.
+        assert_eq!(place(50), ScreenRect::new(50, 100, 200, 300));
     }
 
     #[test]

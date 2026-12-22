@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AtlasTextureId, AtlasTile, Background, Bounds, ContentMask, Corners, Edges, HitboxId, Hsla,
     NativeViewId, Path, PathTiles, Pixels, Point, Radians, ScaledPixels, Size, TimedTransformation,
-    bounds_tree::BoundsTree,
+    bounds_tree::BoundsTree, rtl::Mirror,
 };
 use smallvec::SmallVec;
 use std::{
@@ -38,6 +38,15 @@ impl PaddedBool32 {
     }
 }
 
+/// Arke: `sprite` where a right-to-left window paints it, the picture itself as it is.
+fn mirrored_sprite(mirror: &Mirror, mut sprite: MonochromeSprite) -> MonochromeSprite {
+    let from = sprite.bounds;
+    sprite.bounds = mirror.bounds(from);
+    sprite.transformation = Mirror::moved(sprite.transformation, from, sprite.bounds);
+    sprite.content_mask.bounds = mirror.across(sprite.content_mask.bounds);
+    sprite
+}
+
 struct Layer {
     primitives: SmallVec<[Range<usize>; 1]>,
     bounds: Bounds<ScaledPixels>,
@@ -65,6 +74,8 @@ pub struct Scene {
     pub surfaces: Vec<PaintSurface>,
     pub native_views: Vec<PaintNativeView>,
     animations: Vec<SpriteAnimation>,
+    /// Arke: set while a right-to-left window is painted (`rtl.rs`).
+    pub(crate) mirror: Option<Mirror>,
 }
 
 #[expect(missing_docs)]
@@ -89,6 +100,38 @@ impl Scene {
     /// Inserts a sprite that [`Self::advance_animations`] keeps moving. The
     /// sprite's color is taken as its color before the animation's alpha.
     pub(crate) fn insert_animated_sprite(
+        &mut self,
+        mut sprite: MonochromeSprite,
+        mut animation: SpriteAnimation,
+    ) {
+        if let Some(mirror) = self.mirror {
+            let from = sprite.bounds;
+            sprite = mirrored_sprite(&mirror, sprite);
+            animation.center.x +=
+                Pixels((sprite.bounds.origin.x.0 - from.origin.x.0) / animation.scale_factor);
+        }
+        self.insert_placed_animated_sprite(sprite, animation);
+    }
+
+    /// Arke: [`Self::insert_directional_sprite`] for an animated icon.
+    pub(crate) fn insert_animated_directional_sprite(
+        &mut self,
+        mut sprite: MonochromeSprite,
+        mut animation: SpriteAnimation,
+    ) {
+        match self.mirror {
+            Some(mirror) if mirror.unmirrored.is_none() => {
+                sprite.transformation = mirror.flipped(sprite.transformation);
+                sprite.content_mask.bounds = mirror.across(sprite.content_mask.bounds);
+                animation.flip = Some(mirror);
+                self.insert_placed_animated_sprite(sprite, animation);
+            }
+            _ => self.insert_animated_sprite(sprite, animation),
+        }
+    }
+
+    /// Arke: a sprite that is already where the window paints it.
+    fn insert_placed_animated_sprite(
         &mut self,
         mut sprite: MonochromeSprite,
         mut animation: SpriteAnimation,
@@ -124,6 +167,9 @@ impl Scene {
             };
             let pose = animation.transformation.at(elapsed);
             sprite.transformation = pose.into_matrix(animation.center, animation.scale_factor);
+            if let Some(mirror) = &animation.flip {
+                sprite.transformation = mirror.flipped(sprite.transformation);
+            }
             sprite.color = animation.base_color.opacity(pose.alpha_factor());
         }
     }
@@ -218,7 +264,23 @@ impl Scene {
     }
 
     pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
-        self.try_insert_primitive(primitive.into());
+        let mut primitive = primitive.into();
+        if let Some(mirror) = &self.mirror {
+            primitive.mirror(mirror);
+        }
+        self.try_insert_primitive(primitive);
+    }
+
+    /// Arke: an icon that points somewhere, itself mirrored in a right-to-left window.
+    pub(crate) fn insert_directional_sprite(&mut self, mut sprite: MonochromeSprite) {
+        match self.mirror {
+            Some(mirror) if mirror.unmirrored.is_none() => {
+                sprite.transformation = mirror.flipped(sprite.transformation);
+                sprite.content_mask.bounds = mirror.across(sprite.content_mask.bounds);
+                self.try_insert_primitive(sprite.into());
+            }
+            _ => self.insert_primitive(sprite),
+        }
     }
 
     /// Returns whether the primitive was kept, rather than clipped away.
@@ -292,9 +354,10 @@ impl Scene {
                         && let Some(animation) =
                             prev_scene.animations.get(sprite.animation.0 as usize)
                     {
-                        self.insert_animated_sprite(*sprite, *animation);
+                        // Arke: both were placed when they were painted, mirrored or not.
+                        self.insert_placed_animated_sprite(*sprite, *animation);
                     } else {
-                        self.insert_primitive(primitive.clone());
+                        self.try_insert_primitive(primitive.clone());
                     }
                 }
                 PaintOperation::StartLayer => self.push_layer(),
@@ -544,6 +607,46 @@ impl Primitive {
         self.transformation()
             .transform_bounds(*self.bounds())
             .intersect(&self.content_mask().bounds)
+    }
+
+    /// Arke: moves the primitive to where a right-to-left window paints it. A path is mirrored
+    /// before it is cut into tiles ([`Path::mirrored`]).
+    fn mirror(&mut self, mirror: &Mirror) {
+        match self {
+            Primitive::Shadow(shadow) => {
+                shadow.bounds = mirror.bounds(shadow.bounds);
+                shadow.corner_radii = mirror.corners(shadow.corner_radii);
+                shadow.shape_bounds = mirror.bounds(shadow.shape_bounds);
+                shadow.shape_corner_radii = mirror.corners(shadow.shape_corner_radii);
+                shadow.content_mask.bounds = mirror.across(shadow.content_mask.bounds);
+            }
+            Primitive::Quad(quad) => *quad = quad.mirrored(mirror),
+            Primitive::Path(_) => {}
+            Primitive::Underline(underline) => {
+                underline.bounds = mirror.bounds(underline.bounds);
+                underline.content_mask.bounds = mirror.across(underline.content_mask.bounds);
+            }
+            Primitive::MonochromeSprite(sprite) => *sprite = mirrored_sprite(mirror, *sprite),
+            Primitive::SubpixelSprite(sprite) => {
+                let from = sprite.bounds;
+                sprite.bounds = mirror.bounds(from);
+                sprite.transformation = Mirror::moved(sprite.transformation, from, sprite.bounds);
+                sprite.content_mask.bounds = mirror.across(sprite.content_mask.bounds);
+            }
+            Primitive::PolychromeSprite(sprite) => {
+                sprite.bounds = mirror.bounds(sprite.bounds);
+                sprite.corner_radii = mirror.corners(sprite.corner_radii);
+                sprite.content_mask.bounds = mirror.across(sprite.content_mask.bounds);
+            }
+            Primitive::Surface(surface) => {
+                surface.bounds = mirror.bounds(surface.bounds);
+                surface.content_mask.bounds = mirror.across(surface.content_mask.bounds);
+            }
+            Primitive::NativeView(view) => {
+                view.bounds = mirror.bounds(view.bounds);
+                view.content_mask.bounds = mirror.across(view.content_mask.bounds);
+            }
+        }
     }
 
     pub fn content_mask(&self) -> &ContentMask<ScaledPixels> {
@@ -874,6 +977,20 @@ pub struct Quad {
     pub border_widths: Edges<ScaledPixels>,
 }
 
+impl Quad {
+    /// Arke: the quad where a right-to-left window paints it.
+    pub(crate) fn mirrored(mut self, mirror: &Mirror) -> Self {
+        self.bounds = mirror.bounds(self.bounds);
+        self.corner_radii = mirror.corners(self.corner_radii);
+        self.border_widths = mirror.edges(self.border_widths);
+        if mirror.unmirrored.is_none() {
+            self.background = self.background.mirrored();
+        }
+        self.content_mask.bounds = mirror.across(self.content_mask.bounds);
+        self
+    }
+}
+
 impl From<Quad> for Primitive {
     fn from(quad: Quad) -> Self {
         Primitive::Quad(quad)
@@ -1101,6 +1218,8 @@ pub(crate) struct SpriteAnimation {
     scale_factor: f32,
     base_color: Hsla,
     sprite_index: usize,
+    /// Arke: set for an icon mirrored with a right-to-left window.
+    flip: Option<Mirror>,
 }
 
 impl SpriteAnimation {
@@ -1115,6 +1234,7 @@ impl SpriteAnimation {
             scale_factor,
             base_color: Hsla::default(),
             sprite_index: usize::MAX,
+            flip: None,
         }
     }
 }

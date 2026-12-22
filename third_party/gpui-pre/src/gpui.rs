@@ -47,6 +47,7 @@ mod path_builder;
 mod path_winding;
 mod platform;
 mod platform_scheduler;
+mod rtl;
 mod scene;
 mod shared_uri;
 mod spring;
@@ -139,6 +140,9 @@ pub(crate) use path_winding::*;
 pub use platform::*;
 pub use profiler::*;
 pub use refineable::*;
+pub use rtl::{
+    is_right_to_left_paragraph, right_to_left, set_directional_icons, set_right_to_left,
+};
 pub use scene::*;
 pub use shared_uri::*;
 pub use spring::*;

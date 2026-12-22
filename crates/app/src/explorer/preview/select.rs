@@ -314,6 +314,22 @@ fn distance(bounds: Bounds<Pixels>, at: Point<Pixels>) -> (Pixels, Pixels) {
     )
 }
 
+/// Whether `text`, a file's own, runs from left to right in a right-to-left window (code, an
+/// English document). It is then put at the left as it is anywhere else, not where the window's
+/// own text starts ([`own_side`]).
+fn against_window(text: &str) -> bool {
+    gpui::right_to_left() && !gpui::is_right_to_left_paragraph(text)
+}
+
+/// `row`, which holds `text`, with the text on the side it is read from ([`against_window`]).
+pub(super) fn own_side(row: gpui::Div, text: &str) -> gpui::Div {
+    if against_window(text) {
+        row.text_right()
+    } else {
+        row
+    }
+}
+
 /// The offset in `text`, laid out in `layout`, closest to `at`: on the row at that height (the
 /// first or last row above or below the text), at that place across.
 fn index_at(layout: &TextLayout, text: &str, at: Point<Pixels>) -> usize {
@@ -325,8 +341,16 @@ fn index_at(layout: &TextLayout, text: &str, at: Point<Pixels>) -> usize {
     for (ix, line) in lines.iter().enumerate() {
         let height = line.size(line_h).height;
         if at.y < top + height || ix + 1 == lines.len() {
-            let x = at.x - bounds.left();
             let y = (at.y - top).clamp(Pixels::ZERO, (height - px(1.)).max(Pixels::ZERO));
+            // A right-to-left window doesn't turn a row around inside: it is read from the edge
+            // it has on the other side.
+            let x = if against_window(text) {
+                bounds.right() - at.x
+            } else if gpui::right_to_left() {
+                bounds.left() + line.row_width(y, line_h) - at.x
+            } else {
+                at.x - bounds.left()
+            };
             let end = (start + line.len()).min(text.len());
             // A line that doesn't wrap is placed as a text box places its caret, so right-to-left
             // text is hit where it is drawn.
@@ -450,8 +474,8 @@ pub(crate) fn text_piece(
     let piece = select.piece(&text);
     let selected = select.range_in(piece, &text);
     let styled = StyledText::new(text.clone()).with_highlights(select_highlights(marks, selected));
-    let probe = select.probe(piece, text, styled.layout().clone());
-    div().relative().child(styled).child(probe)
+    let probe = select.probe(piece, text.clone(), styled.layout().clone());
+    own_side(div().relative(), &text).child(styled).child(probe)
 }
 
 /// While a selection is dragged past the top or bottom of the text, the text scrolls by as much,

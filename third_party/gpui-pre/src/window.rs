@@ -1732,7 +1732,11 @@ impl Window {
 
         let display_id = platform_window.display().map(|display| display.id());
         let sprite_atlas = platform_window.sprite_atlas();
-        let mouse_position = platform_window.mouse_position();
+        let mut mouse_position = platform_window.mouse_position();
+        if crate::right_to_left() {
+            mouse_position =
+                crate::rtl::mirror_point(mouse_position, platform_window.content_size().width);
+        }
         let modifiers = platform_window.modifiers();
         let capslock = platform_window.capslock();
         let appearance = platform_window.appearance();
@@ -2304,7 +2308,9 @@ impl Window {
         platform_window.on_input({
             let mut cx = cx.to_async();
             Box::new(move |event| {
-                match handle.update(&mut cx, |_, window, cx| window.dispatch_event(event, cx)) {
+                match handle.update(&mut cx, |_, window, cx| {
+                    window.dispatch_platform_event(event, cx)
+                }) {
                     Ok(result) => result,
                     // Arke: input Windows still delivers to a window that was just closed (the
                     // release of the middle click that closed its last tab, #1283) has nowhere
@@ -2353,6 +2359,7 @@ impl Window {
                 handle
                     .update(&mut cx, |_, window, _cx| {
                         // Arke (#658): what is at the point asked about, in the frame on screen.
+                        let position = window.mirrored_point(position);
                         let hit = window.rendered_frame.hit_test(position);
                         for (area, hitbox) in &window.rendered_frame.window_control_hitboxes {
                             if hit.ids.contains(&hitbox.id) {
@@ -2378,7 +2385,7 @@ impl Window {
                 // updated, in which case the event stays with GPUI.
                 handle
                     .update(&mut cx, |_, window, _| {
-                        window.hit_test_native_view(position)
+                        window.hit_test_native_view(window.mirrored_point(position))
                     })
                     .ok()
                     .flatten()
@@ -2920,7 +2927,8 @@ impl Window {
     /// Start an interactive window resize operation if this window is resizable.
     pub fn start_window_resize(&self, edge: ResizeEdge) {
         if self.is_resizable {
-            self.platform_window.start_window_resize(edge);
+            self.platform_window
+                .start_window_resize(Self::mirrored_edge(edge));
         }
     }
 
@@ -3246,7 +3254,7 @@ impl Window {
         self.viewport_size = self.platform_window.content_size();
         self.last_window_bounds = self.platform_window.window_bounds();
         cx.sync_window_update_entry(self);
-        self.mouse_position = self.platform_window.mouse_position();
+        self.mouse_position = self.mirrored_point(self.platform_window.mouse_position());
 
         self.refresh();
 
@@ -3470,7 +3478,8 @@ impl Window {
 
     /// Opens the native title bar context menu, useful when implementing client side decorations (Wayland and X11)
     pub fn show_window_menu(&self, position: Point<Pixels>) {
-        self.platform_window.show_window_menu(position)
+        self.platform_window
+            .show_window_menu(self.mirrored_point(position))
     }
 
     /// Handle window movement for Linux and macOS.
@@ -3993,6 +4002,11 @@ impl Window {
                 self.rendered_frame.input_handlers.push(Some(input_handler));
             }
         }
+        // Arke: whole pixels, so what is mirrored stays as sharp as it was.
+        self.next_frame.scene.mirror = crate::right_to_left().then(|| crate::rtl::Mirror {
+            width: (self.viewport_size.width.0 * self.scale_factor).round(),
+            unmirrored: None,
+        });
         if !cx.mode.skip_drawing() {
             self.draw_roots(cx);
             #[cfg(feature = "profiler")]
@@ -5261,7 +5275,17 @@ impl Window {
         self.insert_quad(quad);
     }
 
-    fn insert_quad(&mut self, quad: Quad) {
+    /// Arke: mirrored before it is split below, since the strips are masks in the quad's own place.
+    fn insert_quad(&mut self, mut quad: Quad) {
+        let mirror = self.next_frame.scene.mirror.take();
+        if let Some(mirror) = &mirror {
+            quad = quad.mirrored(mirror);
+        }
+        self.insert_placed_quad(quad);
+        self.next_frame.scene.mirror = mirror;
+    }
+
+    fn insert_placed_quad(&mut self, quad: Quad) {
         let has_background = !quad.background.is_transparent();
         let has_border =
             quad.border_widths != Edges::default() && !quad.border_color.is_transparent();
@@ -5360,7 +5384,15 @@ impl Window {
         let scale_factor = self.scale_factor();
         let content_mask = self.content_mask();
         let opacity = self.element_opacity();
-        let color: Background = color.into();
+        let mut color: Background = color.into();
+        let (mut path, mut content_mask) = (path, content_mask);
+        if let Some(mirror) = &self.next_frame.scene.mirror {
+            path = path.mirrored(mirror, scale_factor);
+            content_mask.bounds = self.mirrored_bounds(content_mask.bounds);
+            if mirror.unmirrored.is_none() {
+                color = color.mirrored();
+            }
+        }
         self.next_frame.scene.insert_primitive(PaintedPath::new(
             path,
             scale_factor,
@@ -5614,6 +5646,7 @@ impl Window {
         let element_opacity = self.element_opacity();
         let bounds = self.snap_bounds(bounds);
 
+        let directional = crate::rtl::is_directional_icon(&path);
         let params = RenderSvgParams {
             path,
             size: bounds.size.map(|pixels| {
@@ -5659,10 +5692,15 @@ impl Window {
             transformation,
         };
         match animation {
+            Some(animation) if directional => self
+                .next_frame
+                .scene
+                .insert_animated_directional_sprite(sprite, animation),
             Some(animation) => self
                 .next_frame
                 .scene
                 .insert_animated_sprite(sprite, animation),
+            None if directional => self.next_frame.scene.insert_directional_sprite(sprite),
             None => self.next_frame.scene.insert_primitive(sprite),
         }
 
@@ -6296,6 +6334,104 @@ impl Window {
                     .join(" ")
             })
             .unwrap_or_else(|| action.name().to_string())
+    }
+
+    /// Arke: `position` in this window mirrored when the user interface is right to left: from
+    /// the platform's place to the views', and from the views' to the platform's.
+    pub fn mirrored_point(&self, position: Point<Pixels>) -> Point<Pixels> {
+        if crate::right_to_left() {
+            crate::rtl::mirror_point(position, self.viewport_size.width)
+        } else {
+            position
+        }
+    }
+
+    /// Arke: [`Self::mirrored_point`] for a rectangle.
+    pub fn mirrored_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+        if crate::right_to_left() {
+            crate::rtl::mirror_bounds(bounds, self.viewport_size.width)
+        } else {
+            bounds
+        }
+    }
+
+    /// Arke: paints with `f` a box from `left` to `right` that a right-to-left window moves to
+    /// its mirrored place but doesn't turn around inside, as a line of text is. In a box that
+    /// already isn't turned around it changes nothing.
+    pub fn with_unmirrored<R>(
+        &mut self,
+        left: Pixels,
+        right: Pixels,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        if !self.is_mirroring() {
+            return f(self);
+        }
+        self.set_unmirrored(Some((left, right)));
+        let result = f(self);
+        self.set_unmirrored(None);
+        result
+    }
+
+    /// Arke: what is painted from here on is in a box between these edges that isn't turned
+    /// around inside, or in none. Call it only where [`Self::is_mirroring`] held to begin with.
+    pub(crate) fn set_unmirrored(&mut self, edges: Option<(Pixels, Pixels)>) {
+        let scale_factor = self.scale_factor;
+        if let Some(mirror) = &mut self.next_frame.scene.mirror {
+            mirror.unmirrored = edges.map(|(left, right)| (left.0 + right.0) * scale_factor);
+        }
+    }
+
+    /// Arke: the edge of the platform's window that `edge` is seen on.
+    fn mirrored_edge(edge: ResizeEdge) -> ResizeEdge {
+        if !crate::right_to_left() {
+            return edge;
+        }
+        match edge {
+            ResizeEdge::Top | ResizeEdge::Bottom => edge,
+            ResizeEdge::TopRight => ResizeEdge::TopLeft,
+            ResizeEdge::Right => ResizeEdge::Left,
+            ResizeEdge::BottomRight => ResizeEdge::BottomLeft,
+            ResizeEdge::BottomLeft => ResizeEdge::BottomRight,
+            ResizeEdge::Left => ResizeEdge::Right,
+            ResizeEdge::TopLeft => ResizeEdge::TopRight,
+        }
+    }
+
+    /// Arke: whether what is painted now is turned around by a right-to-left window.
+    pub(crate) fn is_mirroring(&self) -> bool {
+        self.next_frame
+            .scene
+            .mirror
+            .is_some_and(|mirror| mirror.unmirrored.is_none())
+    }
+
+    /// Arke: [`Self::dispatch_event`] for an event of the platform's, whose positions are mirrored
+    /// in a right-to-left window, as are the left and right arrow keys.
+    pub fn dispatch_platform_event(
+        &mut self,
+        mut event: PlatformInput,
+        cx: &mut App,
+    ) -> DispatchEventResult {
+        if crate::right_to_left() {
+            crate::rtl::mirror_input(&mut event, self.viewport_size.width);
+            let keystroke = match &mut event {
+                PlatformInput::KeyDown(event) => Some(&mut event.keystroke),
+                PlatformInput::KeyUp(event) => Some(&mut event.keystroke),
+                _ => None,
+            };
+            if let Some(keystroke) = keystroke
+                && !keystroke.modifiers.alt
+                && let Some(other) = match keystroke.key.as_str() {
+                    "left" => Some("right"),
+                    "right" => Some("left"),
+                    _ => None,
+                }
+            {
+                keystroke.key = other.into();
+            }
+        }
+        self.dispatch_event(event, cx)
     }
 
     /// Dispatch a mouse, keyboard, or touch event on the window.

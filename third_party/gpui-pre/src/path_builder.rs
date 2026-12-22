@@ -398,6 +398,27 @@ impl Path {
         }
     }
 
+    /// Arke: this path where `mirror` paints it, `scale` device pixels to a logical one.
+    pub(crate) fn mirrored(&self, mirror: &crate::rtl::Mirror, scale: f32) -> Self {
+        let curves = self.curves.iter().map(|curve| {
+            let mut curve = *curve;
+            if let Some(shift) = mirror.shift() {
+                curve.p0.x += shift / scale;
+                curve.p1.x += shift / scale;
+            } else {
+                curve.p0.x = mirror.width / scale - curve.p0.x;
+                curve.p1.x = mirror.width / scale - curve.p1.x;
+                curve.a.x = -curve.a.x;
+                curve.b.x = -curve.b.x;
+            }
+            curve
+        });
+        Self {
+            curves: curves.collect(),
+            even_odd: self.even_odd,
+        }
+    }
+
     pub(crate) fn even_odd(&self) -> bool {
         self.even_odd
     }

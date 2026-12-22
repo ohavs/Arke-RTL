@@ -179,6 +179,12 @@ for:
   Fedora (Cantarell). A weight its axis reaches is now loaded once as its own font, shaped at
   that weight by cosmic-text and drawn with swash at it.
 
+- Right-to-left paragraphs (`src/cosmic_text_system.rs` `layout_line_no_separators`): in a right-to-left
+  window (`gpui::is_right_to_left_paragraph`) a text with right-to-left letters, other than a path
+  or an address, is laid out as a right-to-left paragraph, so its punctuation, numbers and
+  Latin words stand where a reader expects them. cosmic-text takes the
+  direction from the first strong letter, so a mark goes before the line and is taken out again. Not offered upstream.
+
 ## gpui-pre-windows 0.3.14
 
 Zed's Windows platform crate (Apache-2.0), unchanged except for:
@@ -715,6 +721,11 @@ Zed's Windows platform crate (Apache-2.0), unchanged except for:
   last window froze it, in that task, with nothing in the log to say where (#1409). Tests:
   `close_steps.rs`, `a_released_renderer_neither_resizes_nor_draws`.
 
+- Right-to-left paragraphs (`src/direct_write.rs`): in a right-to-left
+  window (`gpui::is_right_to_left_paragraph`) a text with right-to-left letters, other than a path
+  or an address, is laid out as a right-to-left paragraph, so its punctuation, numbers and
+  Latin words stand where a reader expects them. Not offered upstream.
+
 ## accesskit_windows 0.34.0
 
 AccessKit's Windows adapter (MIT OR Apache-2.0), which gpui-pre-windows uses, unchanged except
@@ -978,6 +989,14 @@ With them, tests read what a screen reader is given through `Window::debug_a11y_
   turned the input method off, committing what it was composing as plain letters, then on again
   with the next frame (D#2075). Focus anywhere else drops the handler as before. Test:
   `src/input.rs` `a_focused_field_not_painted_keeps_its_input_handler`. Worth offering upstream.
+- `src/rtl.rs` and its callers: a right-to-left window (`TextSystem::set_right_to_left`). Views
+  lay out from the left as always and know nothing of it; the window mirrors at its edge what
+  goes out and comes in: primitives as they enter the scene (`src/scene.rs`), platform input,
+  hit tests of the platform, the input method's bounds, accessibility bounds and resize edges.
+  A row of text moves as one box and is not mirrored inside, and
+  `Window::with_unmirrored` does the same for any box. Images keep their picture; an icon
+  `set_directional_icons` names is flipped. The left and right arrow keys trade places. Tests:
+  `src/rtl.rs`. Not offered upstream.
 
 The `examples`, `tests` and `benches` folders and their
 `Cargo.toml` entries are left out. Offered upstream; drop this copy once a gpui-pre has it.

@@ -330,6 +330,16 @@ impl TextSystem {
         }
     }
 
+    /// Arke: [`crate::set_right_to_left`], and forgets the text laid out for the other direction.
+    pub fn set_right_to_left(&self, on: bool) -> bool {
+        let changed = crate::set_right_to_left(on);
+        if changed {
+            self.wrapper_pool.lock().values_mut().for_each(Vec::clear);
+            self.font_generation.fetch_add(1, Ordering::Release);
+        }
+        changed
+    }
+
     /// Takes the receiver for missing-glyph reports.
     ///
     /// Only one receiver is available for each text system. Returns `None` when

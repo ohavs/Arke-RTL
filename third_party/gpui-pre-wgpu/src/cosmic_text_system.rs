@@ -767,7 +767,34 @@ impl CosmicTextSystemState {
         layout.descent = layout.descent.max(segment.descent);
     }
 
+    /// Arke: lays the line out as a right-to-left paragraph where it is one. cosmic-text goes by
+    /// the first letter with a direction, so such a line gets a right-to-left mark in front, which
+    /// is then taken out of the layout again.
     fn layout_line_no_separators(
+        &mut self,
+        text: &str,
+        font_size: Pixels,
+        font_runs: &[FontRun],
+    ) -> LineLayout {
+        const MARK: &str = "\u{200F}";
+        if font_runs.is_empty() || !gpui::is_right_to_left_paragraph(text) {
+            return self.layout_line_as_is(text, font_size, font_runs);
+        }
+        let mut font_runs = font_runs.to_vec();
+        font_runs[0].len += MARK.len();
+        let mut layout = self.layout_line_as_is(&format!("{MARK}{text}"), font_size, &font_runs);
+        for run in &mut layout.runs {
+            run.glyphs.retain(|glyph| glyph.index >= MARK.len());
+            for glyph in &mut run.glyphs {
+                glyph.index -= MARK.len();
+            }
+        }
+        layout.runs.retain(|run| !run.glyphs.is_empty());
+        layout.len = text.len();
+        layout
+    }
+
+    fn layout_line_as_is(
         &mut self,
         text: &str,
         font_size: Pixels,

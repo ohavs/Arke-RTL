@@ -30,7 +30,7 @@ use arke_core::text_lines::{LineIndex, read_lines};
 use gpui::{AnyElement, Pixels, ScrollHandle, SharedString, canvas, div, point, prelude::*, px};
 
 use super::super::{AppEvent, spawn_thread};
-use super::select::{Spot, TextSelect, select_highlights};
+use super::select::{Spot, TextSelect, own_side, select_highlights};
 use super::{CodeLine, lines_with_marks};
 use crate::shell::Shell;
 use crate::theme;
@@ -1071,11 +1071,10 @@ fn long_line(
         });
         let styled = gpui::StyledText::new(text.clone())
             .with_highlights(select_highlights(marks_in(&marks, &range), selected));
+        let side = text.clone();
         let probe = select.probe_row(ix, line.clone(), range.start, text, styled.layout().clone());
-        div()
-            .relative()
-            .h(line_h)
-            .whitespace_nowrap()
+        own_side(div().relative().h(line_h).whitespace_nowrap(), &side)
+            .when(gpui::right_to_left(), |d| d.w_full())
             .child(styled)
             .child(probe)
     });
@@ -1083,6 +1082,7 @@ fn long_line(
         div()
             .absolute()
             .top(top)
+            .when(gpui::right_to_left(), |d| d.w_full())
             .flex()
             .flex_col()
             .items_start()
@@ -1111,6 +1111,9 @@ fn line_row(
         .justify_end()
         .text_color(theme::text_disabled())
         .child((ix + 1).to_string());
+    // In a right-to-left window the numbers stay on the left, where code has them.
+    let turned = look.wrap && gpui::right_to_left();
+    let number = number.when(turned, |d| d.justify_start());
     let mut text = div()
         .relative()
         .when(look.wrap, |d| d.flex_1().min_w_0())
@@ -1142,7 +1145,11 @@ fn line_row(
             let selected = select.range_in(ix, &line);
             let styled = gpui::StyledText::new(line.clone())
                 .with_highlights(select_highlights(marks, selected));
+            let side = line.clone();
             let probe = select.probe(ix, line, styled.layout().clone());
+            if look.wrap {
+                text = own_side(text, &side);
+            }
             text = text.child(styled).child(probe);
         }
         if !look.wrap {
@@ -1150,24 +1157,27 @@ fn line_row(
         }
     }
     let cells = if look.large {
+        let number = number.w(look.gutter()).border_color(theme::line());
+        let (number, text) = if turned {
+            (
+                number.pr(theme::s_16()).pl(theme::s_12()).border_l_1(),
+                text.pr(theme::s_16()).pl(theme::s_24()),
+            )
+        } else {
+            (
+                number.pl(theme::s_16()).pr(theme::s_12()).border_r_1(),
+                text.pl(theme::s_16()).pr(theme::s_24()),
+            )
+        };
         div()
             .flex()
-            .child(
-                number
-                    .w(look.gutter())
-                    .pl(theme::s_16())
-                    .pr(theme::s_12())
-                    .border_r_1()
-                    .border_color(theme::line()),
-            )
-            .child(
-                text.pl(theme::s_16())
-                    .pr(theme::s_24())
-                    .text_color(theme::text()),
-            )
+            .when(turned, |d| d.flex_row_reverse())
+            .child(number)
+            .child(text.text_color(theme::text()))
     } else {
         div()
             .flex()
+            .when(turned, |d| d.flex_row_reverse())
             .gap(theme::s_8())
             .child(number.w(look.numbers))
             .child(text.text_color(theme::text_muted()))

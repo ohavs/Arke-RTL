@@ -495,35 +495,60 @@ impl TextInput {
     }
 
     fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_range.is_empty() {
-            self.move_to(self.previous_boundary(self.cursor_offset()), window, cx);
-        } else {
-            self.move_to(self.selected_range.start, window, cx);
-        }
+        self.arrow(false, window, cx);
     }
 
     fn right(&mut self, _: &Right, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_range.is_empty() {
-            self.move_to(self.next_boundary(self.selected_range.end), window, cx);
+        self.arrow(true, window, cx);
+    }
+
+    /// Whether the Right arrow goes on in the text. In a right-to-left window the arrow keys come
+    /// swapped (`gpui::set_right_to_left`), which is right for right-to-left text; other text (a
+    /// path) still runs to the right, so they are swapped back.
+    fn goes_on(&self, right: bool) -> bool {
+        right == (!gpui::right_to_left() || gpui::is_right_to_left_paragraph(&self.drawn_text()))
+    }
+
+    fn arrow(&mut self, right: bool, window: &Window, cx: &mut Context<Self>) {
+        let to = match (self.selected_range.is_empty(), self.goes_on(right)) {
+            (true, false) => self.previous_boundary(self.cursor_offset()),
+            (true, true) => self.next_boundary(self.selected_range.end),
+            (false, false) => self.selected_range.start,
+            (false, true) => self.selected_range.end,
+        };
+        self.move_to(to, window, cx);
+    }
+
+    fn boundary(&self, right: bool) -> usize {
+        if self.goes_on(right) {
+            self.next_boundary(self.cursor_offset())
         } else {
-            self.move_to(self.selected_range.end, window, cx);
+            self.previous_boundary(self.cursor_offset())
+        }
+    }
+
+    fn word_boundary(&self, right: bool) -> usize {
+        if self.goes_on(right) {
+            self.next_word(self.cursor_offset())
+        } else {
+            self.previous_word(self.cursor_offset())
         }
     }
 
     fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.previous_boundary(self.cursor_offset()), window, cx);
+        self.select_to(self.boundary(false), window, cx);
     }
 
     fn select_right(&mut self, _: &SelectRight, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.next_boundary(self.cursor_offset()), window, cx);
+        self.select_to(self.boundary(true), window, cx);
     }
 
     fn word_left(&mut self, _: &WordLeft, window: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.previous_word(self.cursor_offset()), window, cx);
+        self.move_to(self.word_boundary(false), window, cx);
     }
 
     fn word_right(&mut self, _: &WordRight, window: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.next_word(self.cursor_offset()), window, cx);
+        self.move_to(self.word_boundary(true), window, cx);
     }
 
     fn select_word_left(
@@ -532,7 +557,7 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.select_to(self.previous_word(self.cursor_offset()), window, cx);
+        self.select_to(self.word_boundary(false), window, cx);
     }
 
     fn select_word_right(
@@ -541,7 +566,7 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.select_to(self.next_word(self.cursor_offset()), window, cx);
+        self.select_to(self.word_boundary(true), window, cx);
     }
 
     fn select_home(&mut self, _: &SelectHome, window: &mut Window, cx: &mut Context<Self>) {
@@ -1080,6 +1105,7 @@ impl TextInput {
         if self.content.is_empty() {
             return start;
         }
+        let position = self.in_text(position);
         // A box that wraps: the row under the pointer (the top or bottom one above or below the
         // box), then the place in it.
         if let (Some(bounds), Some(wrapped)) = (self.last_bounds.as_ref(), self.last_wrap.as_ref())
@@ -1111,6 +1137,13 @@ impl TextInput {
         )
     }
 
+    /// `position` where the box's inside, which a right-to-left window doesn't turn around, has it.
+    fn in_text(&self, position: Point<Pixels>) -> Point<Pixels> {
+        self.last_bounds.map_or(position, |bounds| {
+            point(across(position.x, bounds), position.y)
+        })
+    }
+
     /// After a click or drag put the caret at `offset`: draw it on the `side` the pointer was.
     fn set_clicked_side(&mut self, offset: usize, side: CaretSide) {
         self.caret_before_next = (side == CaretSide::BeforeNext).then_some(offset);
@@ -1119,6 +1152,7 @@ impl TextInput {
     /// After a click or drag at `position` put the caret at `offset` in a box that wraps: keep it
     /// on the row clicked, where that row's end is the next one's start.
     fn set_clicked_row(&mut self, offset: usize, position: Point<Pixels>) {
+        let position = self.in_text(position);
         self.caret_row = match (self.last_bounds, self.last_wrap.as_ref()) {
             (Some(bounds), Some(wrapped)) if !self.content.is_empty() => {
                 let (_, _, row) = wrapped.hit(position - bounds.origin);
@@ -1135,6 +1169,19 @@ impl TextInput {
     /// which reaches where the composition starts; before, the answer was none until the next
     /// frame, and the candidate window went to a corner of the screen or didn't show (#2140).
     fn ime_bounds(
+        &self,
+        range_utf16: &Range<usize>,
+        bounds: Bounds<Pixels>,
+    ) -> Option<Bounds<Pixels>> {
+        let mut at = self.ime_bounds_in_text(range_utf16, bounds)?;
+        if gpui::right_to_left() {
+            at.origin.x = across(at.right(), bounds);
+        }
+        Some(at)
+    }
+
+    /// [`Self::ime_bounds`] in the box as its inside has it ([`Self::in_text`]).
+    fn ime_bounds_in_text(
         &self,
         range_utf16: &Range<usize>,
         bounds: Bounds<Pixels>,
@@ -1172,7 +1219,11 @@ impl TextInput {
         // and without an answer Windows puts its candidate window in a corner of the screen
         // (#876: the search box, the new tab box).
         if self.content.is_empty() {
-            let left = bounds.left() - self.scroll_x;
+            let left = if gpui::right_to_left() {
+                bounds.right() - caret_width()
+            } else {
+                bounds.left() - self.scroll_x
+            };
             return Some(Bounds::from_corners(
                 point(left, bounds.top()),
                 point(left, bounds.bottom()),
@@ -1493,7 +1544,7 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        let line_point = self.last_bounds?.localize(&point)?;
+        let line_point = self.last_bounds?.localize(&self.in_text(point))?;
         if let Some(wrapped) = self.last_wrap.as_ref() {
             if wrapped.text != self.content {
                 return None;
@@ -1512,6 +1563,29 @@ impl EntityInputHandler for TextInput {
 
 fn caret_width() -> gpui::Pixels {
     crate::theme::scaled_px(1.5)
+}
+
+/// `x` in a box at `bounds` as the box's inside has it: a right-to-left window turns the box
+/// around but not the text in it, which is laid out, selected and clicked from its left edge.
+fn across(x: Pixels, bounds: Bounds<Pixels>) -> Pixels {
+    if gpui::right_to_left() {
+        bounds.left() + bounds.right() - x
+    } else {
+        x
+    }
+}
+
+/// How far text that fits its box is scrolled: not at all, or in a right-to-left window back to
+/// the right edge, where the box starts. `None` where the text doesn't fit.
+fn resting_scroll(text_width: Pixels, field_width: Pixels) -> Option<Pixels> {
+    let past = text_width - (field_width - caret_width());
+    (past <= Pixels::ZERO).then(|| {
+        if gpui::right_to_left() {
+            past
+        } else {
+            Pixels::ZERO
+        }
+    })
 }
 
 /// Scroll offset after a change: unchanged while the caret is visible, otherwise just enough to
@@ -2120,8 +2194,15 @@ impl Element for TextElement {
         // The caret where a click at it would put it, in right-to-left text too (#868); the
         // scroll below and `index_for_mouse_position` share `scroll_x`.
         let cursor_pos = caret_x(&line, cursor, input.caret_side());
-        let scroll_x = if input.content.is_empty() {
-            Pixels::ZERO
+        let scroll_x = if let Some(resting) = resting_scroll(line.width(), bounds.size.width) {
+            resting
+        } else if input.content.is_empty() {
+            // A placeholder too long for the box shows its start.
+            if gpui::is_right_to_left_paragraph(&line.text) {
+                line.width() - (bounds.size.width - caret_width())
+            } else {
+                Pixels::ZERO
+            }
         } else {
             follow_caret(input.scroll_x, cursor_pos, line.width(), bounds.size.width)
         };
@@ -2202,11 +2283,15 @@ impl Element for TextElement {
         };
         let scroll_x = prepaint.scroll_x;
         // Text scrolled out of the field is clipped; the caret may sit on the right edge.
-        let mask = Bounds::new(
+        let mut mask = Bounds::new(
             bounds.origin,
             size(bounds.size.width + caret_width(), bounds.size.height),
         );
-        window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
+        if gpui::right_to_left() {
+            mask.origin.x -= caret_width();
+        }
+        let (left, right) = (bounds.left(), bounds.right());
+        let paint = |window: &mut Window| {
             if let Some(selection) = prepaint.selection.take() {
                 window.paint_quad(selection);
             }
@@ -2228,6 +2313,9 @@ impl Element for TextElement {
             {
                 window.paint_quad(cursor);
             }
+        };
+        window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
+            window.with_unmirrored(left, right, paint);
         });
 
         let focused = focus_handle.is_focused(window);
@@ -2339,7 +2427,8 @@ impl TextElement {
             point(bounds.left() - caret_width(), bounds.top()),
             size(bounds.size.width + caret_width() * 2., bounds.size.height),
         );
-        window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
+        let (left, right) = (bounds.left(), bounds.right());
+        let paint = |window: &mut Window| {
             if let Some(selection) = prepaint.selection.take() {
                 window.paint_quad(selection);
             }
@@ -2368,6 +2457,9 @@ impl TextElement {
             {
                 window.paint_quad(cursor);
             }
+        };
+        window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
+            window.with_unmirrored(left, right, paint);
         });
         let scroll_y = wrapped.scroll_y;
         let focused = focus_handle.is_focused(window);

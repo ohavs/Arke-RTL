@@ -1092,7 +1092,7 @@ settings.details_tree_desc:
   it: Nella visualizzazione Dettagli, la freccia accanto a una cartella ne elenca il contenuto subito sotto. → e ← espandono e comprimono
   pl: W widoku szczegółów strzałka obok folderu wyświetla jego zawartość tuż pod nim. → i ← rozwijają i zwijają
   uk: У поданні «Подробиці» стрілка біля папки показує її вміст одразу під нею. → і ← розгортають і згортають
-  he: בתצוגת פרטים, החץ שליד תיקייה מציג את תוכנה ממש מתחתיה. → ו-← מרחיבים ומכווצים
+  he: בתצוגת פרטים, החץ שליד תיקייה מציג את תוכנה ממש מתחתיה. ← ו-→ מרחיבים ומכווצים
 settings.context_menu:
   en: Context menu
   zh-TW: 右鍵選單

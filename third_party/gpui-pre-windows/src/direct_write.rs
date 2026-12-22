@@ -538,6 +538,7 @@ impl DirectWriteState {
                 ..Default::default()
             });
         }
+        let right_to_left = is_right_to_left_paragraph(text);
         unsafe {
             self.layout_line_scratch.clear();
             self.layout_line_scratch.extend(text.encode_utf16());
@@ -563,6 +564,9 @@ impl DirectWriteState {
                     .cast()?;
                 if let Some(ref fallbacks) = font_info.fallbacks {
                     format.SetFontFallback(fallbacks)?;
+                }
+                if right_to_left {
+                    format.SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT)?;
                 }
 
                 let layout = components.factory.CreateTextLayout(
@@ -619,6 +623,16 @@ impl DirectWriteState {
                 text_layout.SetTypography(&font_info.features, text_range)?;
 
                 break_ligatures = !break_ligatures;
+            }
+
+            if right_to_left {
+                // Arke: such a line starts at the right edge of its box, so the box is made as
+                // wide as the line, which then runs from 0 to its width like any other.
+                text_layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                text_layout.SetMaxWidth(0.0)?;
+                let mut metrics = DWRITE_TEXT_METRICS::default();
+                text_layout.GetMetrics(&mut metrics)?;
+                text_layout.SetMaxWidth(metrics.widthIncludingTrailingWhitespace)?;
             }
 
             let mut runs = Vec::new();

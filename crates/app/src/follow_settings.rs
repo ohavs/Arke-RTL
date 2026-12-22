@@ -464,6 +464,10 @@ fn apply_language(locale: &str, cx: &mut App) {
     // (see `platform::sys::text_locale`).
     let text_locale = platform::sys::text_locale(locale, &platform::sys::user_locale_name());
     let mut changed = cx.text_system().set_locale(text_locale);
+    // Hebrew: the windows are mirrored, their text laid out for it.
+    changed |= cx
+        .text_system()
+        .set_right_to_left(arke_lang::is_right_to_left(locale));
     if changed {
         theme::touch();
     }

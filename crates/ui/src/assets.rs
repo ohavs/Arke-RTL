@@ -271,6 +271,35 @@ fn ring_svg(path: &str) -> Option<String> {
     ))
 }
 
+/// The icons that show a direction, a side or lines of text from their start: mirrored in a
+/// right-to-left window. The others only change places.
+const DIRECTIONAL: &[&str] = &[
+    "arrow-left",
+    "arrow-right",
+    "chevron-right",
+    "external",
+    "menu",
+    "open-with",
+    "preview",
+    "redo",
+    "sidebar",
+    "subfolders",
+    "tab-open",
+    "tabs-side",
+    "tabs-top",
+    "undo",
+    "view-flow",
+    "view-list",
+    "window-start",
+];
+
+/// Whether the asset at `path` is an icon to mirror in a right-to-left window.
+pub fn is_directional(path: &str) -> bool {
+    path.strip_prefix("icons/")
+        .and_then(|path| path.strip_suffix(".svg"))
+        .is_some_and(|name| DIRECTIONAL.contains(&name))
+}
+
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         if path.starts_with("ring/") {

@@ -543,7 +543,8 @@ fn paint_line(
         &mut Window,
     ),
 ) -> Result<()> {
-    window.paint_layer(|window| {
+    let turned = window.is_mirroring();
+    let painted = window.paint_layer(|window| {
         let padding_top = (line_height - layout.ascent - layout.descent) / 2.;
         let baseline_offset = point(px(0.), padding_top + layout.ascent);
         let underline_y_offset = underline_y_offset(line_height, layout.ascent, layout.descent);
@@ -565,6 +566,9 @@ fn paint_line(
             ),
             origin.y,
         );
+        if turned {
+            unmirror_row(window, glyph_origin.x, px(0.), layout, wraps.peek());
+        }
         let mut prev_glyph_position = Point::default();
         let mut max_glyph_size = size(px(0.), px(0.));
         let mut first_glyph_x = origin.x;
@@ -627,6 +631,15 @@ fn paint_line(
                         wraps.peek(),
                     );
                     glyph_origin.y += line_height;
+                    if turned {
+                        unmirror_row(
+                            window,
+                            glyph_origin.x,
+                            glyph.position.x,
+                            layout,
+                            wraps.peek(),
+                        );
+                    }
                 }
                 prev_glyph_position = glyph.position;
 
@@ -784,7 +797,11 @@ fn paint_line(
         }
 
         Ok(())
-    })
+    });
+    if turned {
+        window.set_unmirrored(None);
+    }
+    painted
 }
 
 /// Painting backgrounds walks every glyph and opens a layer, so callers skip it when there's
@@ -806,7 +823,8 @@ fn paint_line_background(
     window: &mut Window,
     cx: &mut App,
 ) -> Result<()> {
-    window.paint_layer(|window| {
+    let turned = window.is_mirroring();
+    let painted = window.paint_layer(|window| {
         let mut decoration_runs = decoration_runs.iter();
         let mut wraps = wrap_boundaries.iter().peekable();
         let mut run_end = 0;
@@ -823,6 +841,9 @@ fn paint_line_background(
             ),
             origin.y,
         );
+        if turned {
+            unmirror_row(window, glyph_origin.x, px(0.), layout, wraps.peek());
+        }
         let mut prev_glyph_position = Point::default();
         let mut max_glyph_size = size(px(0.), px(0.));
         for (run_ix, run) in layout.runs.iter().enumerate() {
@@ -862,6 +883,15 @@ fn paint_line_background(
                         wraps.peek(),
                     );
                     glyph_origin.y += line_height;
+                    if turned {
+                        unmirror_row(
+                            window,
+                            glyph_origin.x,
+                            glyph.position.x,
+                            layout,
+                            wraps.peek(),
+                        );
+                    }
                 }
                 prev_glyph_position = glyph.position;
 
@@ -934,7 +964,26 @@ fn paint_line_background(
         }
 
         Ok(())
-    })
+    });
+    if turned {
+        window.set_unmirrored(None);
+    }
+    painted
+}
+
+/// Arke: in a right-to-left window, each row of text is moved to its mirrored place as one box and
+/// stays readable. The row starts at `left`, `from` along the shaped line.
+fn unmirror_row(
+    window: &mut Window,
+    left: Pixels,
+    from: Pixels,
+    layout: &LineLayout,
+    wrap_boundary: Option<&&WrapBoundary>,
+) {
+    let to = wrap_boundary.map_or(layout.width, |boundary| {
+        layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix].position.x
+    });
+    window.set_unmirrored(Some((left, left + to - from)));
 }
 
 fn aligned_origin_x(

@@ -786,6 +786,16 @@ pub struct Background {
     pad: u32,
 }
 
+impl Background {
+    /// Arke: the same background seen in a mirror, as a right-to-left window draws it.
+    pub(crate) fn mirrored(mut self) -> Self {
+        if self.tag == BackgroundTag::LinearGradient {
+            self.gradient_angle_or_pattern_height = -self.gradient_angle_or_pattern_height;
+        }
+        self
+    }
+}
+
 impl std::fmt::Debug for Background {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self.tag {

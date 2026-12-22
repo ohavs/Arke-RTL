@@ -535,7 +535,11 @@ fn app_main(mut args: Args) {
     let app = application()
         .with_assets(Assets)
         .with_quit_mode(QuitMode::Explicit);
+    gpui::set_directional_icons(arke_ui::assets::is_directional);
     app.run(move |cx: &mut App| {
+        // The first window can open before the settings are read.
+        cx.text_system()
+            .set_right_to_left(arke_lang::is_right_to_left(&rust_i18n::locale()));
         if elevated && !resident {
             cx.set_global(explorer::AdminAlone);
         }
