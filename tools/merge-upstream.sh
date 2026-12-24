@@ -20,6 +20,7 @@ cp tools/hebrew-new.tsv "$new"
 cat > "$attributes" <<'ATTRIBUTES'
 crates/*/locales/*.yml merge=hebrew
 third_party/README.md merge=union
+.typos.toml merge=union
 ATTRIBUTES
 
 solved=$(git rev-parse --git-path rr-cache)
