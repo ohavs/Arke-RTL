@@ -3611,7 +3611,7 @@ access.new_folder:
   uk: Н
   sk: E
   cs: S
-  he: ת
+  he: ק
 access.new_sub_folder:
   en: "F"
   zh-TW: "F"
@@ -3725,7 +3725,7 @@ access.search_folder:
   uk: Ц
   sk: H
   cs: H
-  he: ק
+  he: ה
 access.fav_add:
   en: "Q"
   zh-TW: "Q"
@@ -3975,7 +3975,7 @@ access.new_window:
   uk: И
   sk: R
   cs: E
-  he: ו
+  he: ן
 access.open_split:
   en: "S"
   zh-TW: "S"
@@ -4166,7 +4166,7 @@ access.shelf:
   uk: Ю
   sk: I
   cs: I
-  he: ה
+  he: ף
 access.copy_path:
   en: "A"
   zh-TW: "A"
