@@ -8,6 +8,10 @@
 set -euo pipefail
 tag=$1
 cd "$(git rev-parse --show-toplevel)"
+if git merge-base --is-ancestor "$tag^{commit}" HEAD; then
+  echo "$tag is already merged"
+  exit 0
+fi
 
 python=python3
 command -v python3 > /dev/null || python=python
